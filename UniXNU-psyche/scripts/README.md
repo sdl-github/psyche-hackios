@@ -41,6 +41,7 @@ Board decisions encoded in the script:
 | ACPI table package left out | the Silicium-ACPI submodule has no psyche package |
 | `mu_nasm` disabled | x86 assembler fetched through NuGet; needs Mono, unused on AARCH64 |
 
-Two runs produce the same firmware sha256. `build_uefi.py` exits non-zero at
-its device-DTB step because `Resources/DTBs` has no psyche DTB; the volume is
-complete at that point and this script packs the image separately.
+An unchanged build tree gives an identical volume, but a rebuild that relinks
+produces a different sha256: EDK2 stamps the build time into the PE headers.
+Compare runs by module list and size, not by hash. The build goes through
+`./unixnu build firmware`, which reads `board.toml [firmware]`.

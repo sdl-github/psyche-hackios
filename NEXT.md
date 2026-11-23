@@ -247,8 +247,12 @@ fastboot flash boot_b <image> && fastboot --set-active=b && fastboot reboot
 ```
 
 `make-firmware.py` 会从 `aliothPkg` 重新生成 `psychePkg`、把 `UniXNUPkg` 和
-`DarwinBootPkg` 拷进树里、写 `Resources/Configs/psyche.toml`，两次运行得到相同的
-sha256（已验证 `4f7e1ba9…`）。
+`DarwinBootPkg` 拷进树里、写 `Resources/Configs/psyche.toml`，再调
+`./unixnu build firmware`。
+
+注意：**这不是逐字节可复现的**。EDK2 会把构建时间写进 PE 头，所以只要发生重链接，
+哈希就会变；比较两次构建要看模块清单（108 个文件、GUID 与大小逐个一致），不要看
+sha256。同一构建树不做改动时增量构建才会得到相同字节。
 
 ### 两个必须排除的模块
 

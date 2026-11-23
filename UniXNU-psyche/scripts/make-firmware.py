@@ -9,8 +9,10 @@ reference package: the two boards share one memory map and configuration map
 (see ../psyche-hardware-inventory.md and the porting record), so only names,
 the platform GUID and the UniXNU modules differ.
 
-The resulting volume is byte-for-byte reproducible: two runs produce the same
-sha256 (the platform GUID is fixed, and EDK2 does not stamp the FV).
+The platform GUID is fixed, but EDK2 stamps the build time into every PE
+header, so a rebuild that relinks changes the volume's sha256. Compare runs by
+module list and size (108 files, identical GUIDs and sizes) rather than by
+hash.
 
 Board-specific decisions encoded here, each learned on the device:
 
@@ -210,19 +212,12 @@ def main():
     if nasm.is_file():
         nasm.rename(nasm.with_suffix(".yaml.disabled"))
 
-    venv = uefi / ".venv"
-    python = venv / "bin/python"
-    if not python.exists():
-        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-        subprocess.run([str(venv / "bin/pip"), "install", "-q", "-r",
-                        str(uefi / "pip-requirements.txt")], check=True)
-    env = dict(os.environ, PATH=f"{venv / 'bin'}:{os.environ['PATH']}")
-    result = subprocess.run([str(python), "build_uefi.py", "-d", "psyche", "-r", "DEBUG"],
-                            cwd=uefi, env=env)
+    # Build through the official driver: it reads board.toml [firmware], builds
+    # BaseTools and calls edk2 with the board's package list.
+    result = subprocess.run([str(unixnu / "unixnu"), "build", "firmware",
+                             "-D", str(device), "--uefi", str(uefi)], cwd=unixnu)
     if result.returncode != 0:
-        # build_uefi.py returns non-zero after a successful FV build when the
-        # device DTB is absent; the boot image is packed separately here.
-        print("make-firmware: build_uefi.py returned non-zero (device DTB step), checking the FV")
+        fail("./unixnu build firmware failed")
 
     fd = uefi / "Build/psychePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
     if not fd.is_file():

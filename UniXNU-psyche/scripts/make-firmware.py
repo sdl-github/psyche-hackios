@@ -18,8 +18,9 @@ Board-specific decisions encoded here, each learned on the device:
 
 * LimitsDxe is left out. It walks NPU clock limits and hangs before the boot
   menu without its limits configuration.
-* UniXNURamDiskDxe is left out. It faults with a second-level translation
-  abort at start when no initrd payload exists; add it back with the payload.
+* UniXNURamDiskDxe is left out while there is no payload. It faults with a
+  second-level translation abort at start when no initrd exists; the script
+  includes it automatically once out/*/*/payload/payload.img exists.
 * The ACPI table package stays out. The Silicium-ACPI submodule does not carry
   a psyche package, and the firmware menu does not need the tables.
 * mu_nasm is disabled. It is an x86 assembler fetched through NuGet, which
@@ -94,7 +95,15 @@ def edit(path, transform):
     path.write_text(updated)
 
 
-def make_package(uefi, unixnu):
+def payload_image(root):
+    """The payload ramdisk, if one has been built; drives UniXNURamDiskDxe."""
+    if os.environ.get("PAYLOAD") == "0":
+        return None
+    matches = sorted(root.glob("UniXNU/out/*/*/*/payload/payload.img"))
+    return matches[-1] if matches else None
+
+
+def make_package(uefi, unixnu, payload):
     source = uefi / "Platforms/Xiaomi/aliothPkg"
     target = uefi / "Platforms/Xiaomi/psychePkg"
     if not source.is_dir():
@@ -145,8 +154,11 @@ def make_package(uefi, unixnu):
         )
         if "UniXNUPkg/Application" not in text:
             block = "".join(f"  INF {module}\n" for module in MODULES)
-            block += ("  # UniXNURamDiskDxe faults on a translation abort without an initrd payload\n")
-            block += "  # INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            if payload:
+                block += "  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            else:
+                block += ("  # UniXNURamDiskDxe faults on a translation abort without an initrd payload\n")
+                block += "  # INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
             text = text.replace("  !include Include/DXE.inc\n",
                                 "  !include Include/DXE.inc\n\n" + block)
         return text
@@ -162,8 +174,11 @@ def make_package(uefi, unixnu):
         if "UniXNUPkg/Application" not in text:
             block = "\n  #\n  # UniXNU boot manager, its DXE driver and DarwinBoot\n  #\n"
             block += "".join(f"  {module}\n" for module in MODULES)
-            block += "  # UniXNURamDiskDxe stays out until an initrd payload exists\n"
-            block += "  # UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            if payload:
+                block += "  UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            else:
+                block += "  # UniXNURamDiskDxe stays out until an initrd payload exists\n"
+                block += "  # UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
             text = text.rstrip("\n") + "\n" + block
         return text
 
@@ -204,7 +219,9 @@ def main():
     if not uefi.is_dir():
         fail(f"{uefi} missing: clone https://github.com/UniXNU/uefi-sheng with submodules")
 
-    make_package(uefi, unixnu)
+    payload = payload_image(root)
+    make_package(uefi, unixnu, payload)
+    print("make-firmware: payload " + ("included as a ramdisk module" if payload else "absent; UniXNURamDiskDxe stays out"))
 
     config = uefi / "Resources/Configs/psyche.toml"
     config.write_text(CONFIG)

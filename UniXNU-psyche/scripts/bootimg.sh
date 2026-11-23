@@ -55,8 +55,21 @@ esac
 cpus=$(dtc -I dtb -O dts "$dtb" | grep -cE '^\s+cpu@[0-9a-f]+ \{' || true)
 [ "$cpus" -eq 8 ] || { echo "bootimg: expected 8 cpus, found $cpus" >&2; exit 1; }
 
+# A built payload rides in the ramdisk; without one the image boots firmware only.
+payload=""
+for candidate in "$root"/UniXNU/out/*/*/*/payload/payload.img; do
+    [ -f "$candidate" ] && payload=$candidate
+done
+if [ -n "$payload" ]; then
+    echo "bootimg: ramdisk $payload"
+    ramdisk_arg="--ramdisk $payload"
+else
+    ramdisk_arg="--ramdisk none"
+fi
+
 cd "$unixnu"
-./unixnu bootimg -D "$device" --uefi "$uefi" --fd "$fd" --ramdisk none "$@"
+# shellcheck disable=SC2086
+./unixnu bootimg -D "$device" --uefi "$uefi" --fd "$fd" $ramdisk_arg "$@"
 
 image=$out/boot/boot.img
 echo

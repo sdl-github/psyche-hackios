@@ -271,3 +271,66 @@ ramdisk，加上 `UniqueChipID`。`porting.toml` 的 packaging 区记着这条�
 调试只能靠屏幕，而且曲面屏会切掉两侧文字。要么接串口，要么补 QR 日志导出器
 （`AdvLoggerPkg` + `MsGraphicsPkg` 都在 Mu 里，但 KonaPkg 没有 Advanced Logger
 生产者，需要把 `DebugLib` 映射到 `AdvancedLoggerLib`）。
+
+---
+
+## 10. 回家继续工作
+
+### 还在用这台机器
+
+什么都不用做。`uefi-psyche/`、`UniXNU/out/` 都在本地，重新验证只要：
+
+```sh
+UniXNU-psyche/scripts/make-firmware.py
+UniXNU-psyche/scripts/bootimg.sh
+```
+
+### 换一台机器，从 git 重建
+
+前置：`git`、`python3`、`make`、`gzip`、`clang`、`llvm`（要 `llvm-objcopy`/`llvm-nm`）、
+`lld`、`dtc`。到 payload 阶段再加 `mtools`。注意 **不需要** Python 虚拟环境：`make-firmware.py`
+现在直接调 `./unixnu build firmware`。
+
+```sh
+git clone <仓库地址> psyche-hackios && cd psyche-hackios
+
+# 1) 固件树（约 1 GB，含子模块）
+git clone --recurse-submodules --depth 1 https://github.com/UniXNU/uefi-sheng.git uefi-psyche
+
+# 2) 解析 UniXNU 的源码依赖（要联网，拉 xnu/edk2/libplatform 等）
+cd UniXNU
+./unixnu defconfig psyche_defconfig -D ../UniXNU-psyche
+./unixnu fetch -D ../UniXNU-psyche
+cd ..
+
+# 3) 生成 psychePkg + 编固件卷，再打包 boot.img
+UniXNU-psyche/scripts/make-firmware.py
+UniXNU-psyche/scripts/bootimg.sh
+
+# 4) 设备先冷启动到 fastboot，然后刷
+fastboot flash boot_b UniXNU/out/psyche/ipados-17.7.11-21H461/psyche/boot/boot.img
+fastboot --set-active=b
+fastboot reboot
+```
+
+`make-firmware.py` 会从 `aliothPkg` 重新生成整个 `psychePkg`，所以第 1 步 clone 完是干净的
+`uefi-sheng` 也没关系。重建后的 FD 哈希会和之前不同（EDK2 时间戳），预期行为。
+
+### 哪些东西不在 git 里
+
+| 路径 | 内容 | 怎么恢复 |
+| --- | --- | --- |
+| `uefi-psyche/` | uefi-sheng 检出、生成的 `psychePkg`、构建产物 | 重新 clone，脚本负责生成包 |
+| `UniXNU/out/` | feeds（xnu、edk2、libplatform…）与构建树 | `./unixnu fetch` + `./unixnu tree` |
+| `UniXNU-psyche/.cache/` | 固件 dump | 从设备重新 dump，`proprietary-files.txt` 有哈希 |
+| `ipsw/` | 目标 IPSW | 自行获取 |
+
+`fd/SILICIUM_UEFI.fd`（最早的预编译卷）是**入库**的，所以即使 `uefi-psyche/` 还没准备好，
+`scripts/bootimg.sh` 也能打出一份 Stage-1 镜像来验证引导链路。
+
+### 设备当前状态
+
+- 序列号 `62316bf4`，`current-slot: b`，`boot_b` = 用 `./unixnu build firmware` 构建、
+  已在设备上验证出菜单的那一版（`boot.img` sha256 `99c81fb3…`）。
+- A 槽分区内容未动；这台机器的 A 槽 Android 本来就起不来。
+- 从 UEFI 回到 fastboot：长按电源 10–15 秒 → 音量下 + 电源。

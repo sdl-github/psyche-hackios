@@ -16,9 +16,11 @@
 - 打印完这几行**停住不动**：BDS 找不到可启动项（`uefiplatLA.cfg` 的
   `DefaultBDSBootApp = LinuxLoader`，而 FD 里没有 UniXNU / 没有 payload 卷）。
 
-**Stage 2（UniXNU 菜单）未达成**：当前 FD 是纯 SiliciumPkg 固件，
-内层 FV 里只有 `SimpleFbDxe`、`RamManagerDxe`、`SmBiosTableDxe`、`UFPLoader` 等，
-`UniXNU` / `DarwinBoot` / `GopFramebuffer` 一个都没有。
+**Stage 2（UniXNU 菜单）已达成**（2026-11-23）。固件卷现在由
+`scripts/make-firmware.py` 从公开的 `uefi-sheng` 构建，内含 `UniXNU`、
+`UniXNUDxe` 和 `DarwinBoot`，设备刷入 `boot_b` 后面板上出现 UniXNU 菜单。
+卷里还没有 payload，所以菜单里没有可启动项。当时的纯 SiliciumPkg FD
+（只有 `SimpleFbDxe`/`RamManagerDxe`/`SmBiosTableDxe`/`UFPLoader`）已不再使用。
 
 ---
 
@@ -231,3 +233,37 @@ e19b382 feat(psyche): boot the firmware on the device and fix the device tree
 - [ ] 按 storage 区的 next_action 资格验证 `CONFIG_XNU_NATIVE_UFS` 后再打开。
 - [ ] GPU：a650 GMU 固件 + Adreno 6xx 前端 ABI（gpu 区 next_action）。
 - [ ] 显示：在 UEFI GOP 里覆盖所需模式，而不是移植 mdss（display 区 next_action）。
+
+---
+
+## 9. Stage 2 之后（2026-11-23 记录）
+
+### 固件现在是可复现构建
+
+```sh
+UniXNU-psyche/scripts/make-firmware.py   # psychePkg -> 3 MiB DEBUG 卷
+UniXNU-psyche/scripts/bootimg.sh         # DTB + v3 boot.img
+fastboot flash boot_b <image> && fastboot --set-active=b && fastboot reboot
+```
+
+`make-firmware.py` 会从 `aliothPkg` 重新生成 `psychePkg`、把 `UniXNUPkg` 和
+`DarwinBootPkg` 拷进树里、写 `Resources/Configs/psyche.toml`，两次运行得到相同的
+sha256（已验证 `4f7e1ba9…`）。
+
+### 两个必须排除的模块
+
+| 模块 | 症状 | 处理 |
+|---|---|---|
+| `LimitsDxe` | 停在 `Entering in func1 of NPU TIME …ms`，没有配置它就走不下去 | 从 `DXE.inc` 注释掉 |
+| `UniXNURamDiskDxe` | `Data abort: Translation fault, second level`，PC 指向该模块 | 从 DSC/FDF 注释掉，等有 initrd payload 再加回 |
+
+### 下一步：payload
+
+菜单出来了但没有条目，因为 FD 里没有 payload。需要：内核镜像、ADT、trust cache、
+ramdisk，加上 `UniqueChipID`。`porting.toml` 的 packaging 区记着这条。
+
+### 日志通道仍然缺
+
+调试只能靠屏幕，而且曲面屏会切掉两侧文字。要么接串口，要么补 QR 日志导出器
+（`AdvLoggerPkg` + `MsGraphicsPkg` 都在 Mu 里，但 KonaPkg 没有 Advanced Logger
+生产者，需要把 `DebugLib` 映射到 `AdvancedLoggerLib`）。

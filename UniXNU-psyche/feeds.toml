@@ -1,0 +1,7 @@
+# Local workspace source (absolute path required by the fetcher). Replace git with the published HTTPS URL before sharing;
+# keep this revision once the repository is published at that URL.
+[[source]]
+name = "sm8250"
+kind = "soc"
+git = "/work/UniXNU-sm8250-common"
+commit = "81f06a756f3859d2cb99c05117e0833e137e6c37"

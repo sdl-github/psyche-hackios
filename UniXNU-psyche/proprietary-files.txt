@@ -1,0 +1,21 @@
+# Required firmware inputs: relative path | source | SHA-256 | consumer
+# Dumped locally from the device via temporary OrangeFox recovery; never commit them.
+.cache/firmware/dumps/boot_a.img | local recovery dump | 827ef8f81c7e975f2559dc24f8ee0b4741fce189c7341ca74a00650164073d3a | kernel prelink
+.cache/firmware/dumps/vendor_boot_a.img | local recovery dump | d4460633399ac5e72d1b9c985d51ffb64ba73fd49e1f1cb93ab2018611b20712 | board DTB / firmware
+.cache/firmware/dumps/dtbo_a.img | local recovery dump | 6548f1d223603b928c0d8d77e2a55372c5a71967c0026ec40df1c8ffc10b33e7 | panel and touch overlays
+.cache/firmware/dumps/ddr.img | local recovery dump | f003a568d86e5ba6568ae85d203e85105c92d4f1f4acde004bdbc465e934d28b | memory map reference
+.cache/firmware/dumps/persist.img | local recovery dump | e4446352109829ea45a98b349997a4154559cbab633edbabaeeb47cdedc789dd | calibration reference
+.cache/firmware/dumps/xbl_a.img | local recovery dump | 69b23d8ea5795b566a38c6a53e0405148d03250a4552c470e2ba7199ee4e4da5 | firmware handoff
+.cache/firmware/dumps/xbl_config_a.img | local recovery dump | d3657d09ed1b1ba23929c42bc9590489d6976ee13e8101d0ba5a7e08d69e6b8a | DDR config
+.cache/firmware/dumps/abl_a.img | local recovery dump | 91c8ff66d83a366226c0ea9d951201a156a4b0d08365354e79cee89f14ef8a6a | bootloader reference
+.cache/firmware/dumps/tz_a.img | local recovery dump | 4020d2205c4b22a00dd2dbac45fe7469e55c59e69317353d5166ab68c03d7f2a | secure firmware reference
+.cache/firmware/dumps/hyp_a.img | local recovery dump | 130e50b1a8f6ebd6ac735adde9b1769fa7164c6014f026229c1f75c391b586fe | virtualization reference
+.cache/firmware/dumps/device-tree-live.dtb | live recovery read of /sys/firmware/fdt | b48b2622e7f13818d8ee3c78fd2535e37e6848ccd72537166ca2aa50d89ff21c | merged board+overlay device tree
+.cache/firmware/dumps/vendor/a650_gmu.bin | /vendor/firmware/a650_gmu.bin | df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c | GPU GMU cold start
+.cache/firmware/dumps/vendor/a650_sqe.fw | /vendor/firmware/a650_sqe.fw | b4c27420fd6a5c6b511b254cc0fad8cdd40eea38ceb3418f895a1084f4460487 | GPU firmware bundle
+.cache/firmware/dumps/vendor/a650_zap.b00 | /vendor/firmware/a650_zap.b00 | ec9b9d5a67456384809624b14a00d15d36297e5f2e75728504cd872bc95e0947 | GPU firmware bundle
+.cache/firmware/dumps/vendor/a650_zap.b01 | /vendor/firmware/a650_zap.b01 | d8ab71f401ae9cdadfbfb1847969e39f70ffe35233337a0d25ab64df64e6fd8d | GPU firmware bundle
+.cache/firmware/dumps/vendor/a650_zap.b02 | /vendor/firmware/a650_zap.b02 | a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113 | GPU firmware bundle
+.cache/firmware/dumps/vendor/a650_zap.elf | /vendor/firmware/a650_zap.elf | 09556f31c95151db8a1d675406a08b4a07fa89db0a4b86501a196865afb9f867 | GPU firmware bundle
+.cache/firmware/dumps/vendor/a650_zap.mdt | /vendor/firmware/a650_zap.mdt | 7a3937ec6a4f48cf4c08d30e4eae4cd36198885a97c732124f97b76dc001086a | GPU firmware bundle
+.cache/firmware/dumps/vendor/uefiplatLA.cfg | extracted from xbl_a.img at the [Config] marker | b73523e17fe2d557ad8855e6237c9107130345bdfc9741f89c4dfe6005995544 | firmware FD window, memory map, platform parameters

@@ -1,0 +1,3 @@
+# Copy to unixnu.local.toml in the UniXNU checkout and fill real paths.
+device_dir = "../UniXNU-psyche"
+uefi_dir = "../uefi-psyche"

@@ -1,0 +1,61 @@
+schema_version = 2
+
+[board]
+# Keep example = true while the placeholders below are unresolved.
+example = false
+name = "psyche"
+soc = "SM8250"
+soc_source = "sm8250"
+os_profile = "ipados-17.7.11-21H461"
+description = "Xiaomi 12X (psyche), SM8250 / Adreno650v3"
+kit = "psyche"
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES"]
+
+[kernel]
+defconfig = "psyche_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+
+[device_tree]
+source = "device:dts/psyche.dtsi"
+include_dirs = ["soc:dts"]
+
+[firmware]
+# Platform package scaffolded from the SM8250 reference (aliothPkg) and the
+# board's own uefiplatLA.cfg extracted from xbl_a.img. The vendor RAW panel XMLs
+# and ACPI tables are not imported yet, so the FD cannot be built as-is.
+config = "psyche"
+dsc = "Platforms/Xiaomi/psychePkg/psyche.dsc"
+fd = "Build/psychePkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+packages = ["{uefi}", "{uefi}/Platforms/Xiaomi", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Mu_Basecore", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
+
+[bootimg]
+# TODO: build the board DTB from the dumped vendor_boot_a / dtbo_a sources.
+# dtb = "build/psyche/psyche.dtb"
+
+[firmware.defines]
+DEVICE_MODEL = "psyche"
+# SiliciumPkg builds both paths; 0 selects the non-secure-boot flow.
+ENABLE_SECUREBOOT = "0"
+
+[payload]
+volume = "PSYCHE"
+size_mib = 192
+loader = "firmware"
+title = "UniXNU"
+kernel_args = ["-v", "serial=3"]
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"ipados-17.7.11-21H461" = "psyche_defconfig"
+
+[payload.adt]
+# Apple SoC identity the OS profile targets: profile.toml chip_id 32785 = 0x8011
+# (j120ap). The per-unit unique-chip-id seed stays out of the repository and is
+# passed as --unique-chip-id (or UNIXNU_UNIQUE_CHIP_ID) at payload time.
+chip_id = "0x8011"
+unique_chip_id = "required"

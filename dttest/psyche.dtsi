@@ -1,0 +1,132 @@
+/dts-v1/;
+/include/ "sm8250.dtsi"
+
+/*
+ * Xiaomi 12X (psyche) board description.
+ * Verified values come from the dumped DTBs; see ../psyche-hardware-inventory.md.
+ * TODO values are not build inputs.
+ */
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    model = "Xiaomi 12X (psyche)";
+    compatible = "xiaomi,psyche", "qcom,sm8250";
+
+    /*
+     * RAM map read from the live device tree in OrangeFox recovery
+     * (/proc/device-tree/memory/reg, 2 address cells + 2 size cells):
+     *   0x80000000 + 0x3bb00000  (954 MiB, low bank)
+     *   0xc0000000 + 0x1c0000000 (7 GiB, high bank)
+     * Total 7.93 GiB; the hole 0xbbb00000-0xc0000000 is the removed region.
+     * The base DTB ships reg = <0 0 0 0>; these values come from the loader.
+     */
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0 0x80000000 0 0x3bb00000>,
+              <0 0xc0000000 0 0x1c0000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        cmd_db: reserved-memory@80860000 {
+            compatible = "qcom,cmd-db";
+            reg = <0 0x80860000 0 0x20000>;
+            no-map;
+        };
+
+        xbl_log: reserved-memory@80880000 {
+            compatible = "removed-dma-pool";
+            reg = <0 0x80880000 0 0x14000>;
+            no-map;
+        };
+
+        smem: smem_region@80900000 {
+            reg = <0 0x80900000 0 0x200000>;
+            no-map;
+        };
+
+        removed: removed_region@80b00000 {
+            reg = <0 0x80b00000 0 0x5300000>;
+            no-map;
+        };
+
+        wlan_fw: pil_wlan_fw_region@86700000 {
+            compatible = "removed-dma-pool";
+            reg = <0 0x86700000 0 0x100000>;
+            no-map;
+        };
+    };
+
+    /*
+     * GENI / QUPv3 SPI host for the touch controller.
+     *
+     * qupv3_0 (geni_se@9c0000) owns the SPI group at 0x980000-0x99c000;
+     * the SE instances take SPI IRQs 601-608 (0x259-0x260). The active
+     * overlay (dtbo_idx=22) puts the touch controller on spi@990000, i.e.
+     * SE index 5, SPI IRQ 605.
+     */
+    geni_spi0: spi@990000 {
+        compatible = "qcom,geni-spi";
+        reg = <0 0x990000 0 0x4000>;
+        interrupts = <0 605 4>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        status = "disabled";
+    };
+};
+
+&geni_spi0 {
+    /*
+     * Touch: Synaptics ST-series controller ("st,spi", FTS firmware
+     * st_fts_l3a.ftb) on SPI, not the synaptics,dsx-i2c variant recorded
+     * earlier from DTBO fragment@87. That fragment is for other panel
+     * variants; this board's active overlay selects the SPI part.
+     */
+    touchscreen@0 {
+        compatible = "st,spi";
+        reg = <0>;
+        interrupt-parent = <&tlmm>;
+        interrupts = <39 2>;
+        spi-max-frequency = <8000000>;
+        pinctrl-names = "pmx_ts_active", "pmx_ts_suspend";
+        fts,irq-gpio = <&tlmm 39 0x2008>;
+        fts,irq-gpio-name = "fts_irq";
+        fts,reset-gpio = <&tlmm 33 0x00>;
+        fts,reset-gpio-name = "fts_rst";
+        /* x-max/y-max are in 10x units: 10800 = 1080 px, 24000 = 2400 px. */
+        fts,x-max = <10800>;
+        fts,y-max = <24000>;
+        fts,fod-lx = <4330>;
+        fts,fod-ly = <20560>;
+        fts,fod-x-size = <2140>;
+        fts,fod-y-size = <2140>;
+        fts,support-fod;
+        fts,support-super-resolution = <1>;
+        fts,default-fw-name = "st_fts_l3a.ftb";
+        fts,htp-fw-name = "st_fts_l3a_htp.ftb";
+        status = "disabled";
+    };
+};
+
+/*
+ * Panel: qcom,mdss_dsi_l3a_mp_42_02_0a_dsc_cmd, selected by the kernel
+ * command line (msm_drm.dsi_display0=). Verified from the DTBO overlay:
+ *   1080x2400 (0x438 x 0x960), DSI command mode, DSC 10bpc / 8bpp,
+ *   slice 1080x12, 2 slices per packet, DSC 1.1
+ *   timing@0 60 Hz: hfp/hbp 260, hpw 125, vbp/vfp 260, vpw 121
+ *   timing@1 120 Hz, timing@2 90 Hz
+ *   clockrate 1.1 GHz, phy timings 00 24 0a 0a 1a 25 09 0a 0a 09 02 04 1e 0f
+ *   mi,panel-id 0x4c3341 0x420200 ("L3A" / 0x42 0x02 0x00)
+ *   ESD check enabled, error IRQ on TLMM gpio 51
+ *   backlight: bl_ctrl_dcs (DCS brightness) - no PMIC/WLED GPIO to wire
+ *
+ * The display controller itself (qcom,mdss_mdp@ae00000) is not modelled here
+ * yet; UniXNU needs a framebuffer from UEFI first, so the panel node is
+ * documentation until the firmware port exists.
+ */
+

@@ -1,0 +1,179 @@
+/dts-v1/;
+/*
+ * Macro-free on purpose: the UniXNU device-tree step runs `dtc -I dts` without
+ * a C preprocessor, so GIC_SPI(n) is written out as <0 n 4> (SPI, level-high) and GIC_PPI(n) as
+ * <1 n 4>.
+ */
+
+/*
+ * Shared SM8250 resources.
+ *
+ * Source: torvalds/linux 389a0144c511316cf21d5dc2aa30028de87f9d00,
+ *         arch/arm64/boot/dts/qcom/sm8250.dtsi
+ * CPU clock clusters were additionally observed on Xiaomi 12X (psyche):
+ * 4x 1.8048 GHz, 3x 2.4192 GHz, 1x 3.1872 GHz.
+ *
+ * Board wiring, RAM size, reservations, panel and touch stay in the device
+ * repository. Do not add board-specific values here.
+ */
+
+/ {
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        /* 19.2 MHz, same reference the memory timer below uses. */
+        timebase-frequency = <19200000>;
+
+        cpu0: cpu@0 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x0>; enable-method = "psci"; };
+        cpu1: cpu@100 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x100>; enable-method = "psci"; };
+        cpu2: cpu@200 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x200>; enable-method = "psci"; };
+        cpu3: cpu@300 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x300>; enable-method = "psci"; };
+        cpu4: cpu@400 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x400>; enable-method = "psci"; };
+        cpu5: cpu@500 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x500>; enable-method = "psci"; };
+        cpu6: cpu@600 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x600>; enable-method = "psci"; };
+        cpu7: cpu@700 { device_type = "cpu"; compatible = "qcom,kryo485"; reg = <0 0x700>; enable-method = "psci"; };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        intc: interrupt-controller@17a00000 {
+            compatible = "arm,gic-v3";
+            #address-cells = <0>;
+            #interrupt-cells = <3>;
+            interrupt-controller;
+            reg = <0 0x17a00000 0 0x10000>,
+                  <0 0x17a60000 0 0x100000>;
+            interrupts = <1 9 4>;
+        };
+
+        timer@17c20000 {
+            compatible = "arm,armv7-timer-mem";
+            #address-cells = <1>;
+            #size-cells = <1>;
+            ranges = <0 0 0 0x20000000>;
+            reg = <0 0x17c20000 0 0x1000>;
+            clock-frequency = <19200000>;
+        };
+
+        /*
+         * Observed on the psyche device tree (/sys/firmware/fdt, 929782 bytes):
+         * ufs_mem at 0x1d84000 size 0x3000 plus the inline-crypto region
+         * ufs_ice at 0x1d90000 size 0x8000, SPI 265 level-high, no iommus
+         * property (UFS is not attached to apps-smmu on this board).
+         */
+        /* Verified on psyche: qcom,kona-pinctrl, 16 MiB window, SPI 208. */
+        tlmm: pinctrl@f000000 {
+            compatible = "qcom,kona-pinctrl";
+            reg = <0 0xf000000 0 0x1000000>;
+            interrupts = <0 208 4>;
+            #interrupt-cells = <2>;
+            interrupt-controller;
+            gpio-controller;
+            #gpio-cells = <2>;
+        };
+
+        ufs_mem_hc: ufshc@1d84000 {
+            compatible = "qcom,sm8250-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
+            reg = <0 0x1d84000 0 0x3000>,
+                  <0 0x1d90000 0 0x8000>;
+            reg-names = "ufs_mem", "ufs_ice";
+            interrupts = <0 265 4>;
+            lanes-per-direction = <2>;
+            status = "disabled";
+        };
+
+        ufs_mem_phy: ufsphy@1d87000 {
+            compatible = "qcom,sm8250-qmp-ufs-phy", "qcom,ufs-phy-qmp-v4";
+            reg = <0 0x1d87000 0 0xe00>;
+            clock-names = "ref_clk_src", "ref_aux_clk";
+            status = "disabled";
+        };
+
+        /*
+         * Observed on the psyche device tree: kgsl-3d0@3d00000 with one IRQ
+         * (SPI 300, "kgsl_3d0_irq"); the GMU is a separate node at 0x3d6a000
+         * with SPI 304/305. Do not add GMU interrupts to the GPU node.
+         */
+        gpu: gpu@3d00000 {
+            compatible = "qcom,adreno-650.2", "qcom,adreno";
+            reg = <0 0x3d00000 0 0x40000>,
+                  <0 0x3d61000 0 0x800>,
+                  <0 0x3de0000 0 0x10000>,
+                  <0 0x3d8b000 0 0x2000>,
+                  <0 0x6900000 0 0x80000>;
+            reg-names = "kgsl_3d0_reg_memory", "cx_dbgc", "rscc",
+                        "isense_cntl", "qdss_gfx";
+            interrupts = <0 300 4>;
+            interrupt-names = "kgsl_3d0_irq";
+            status = "disabled";
+        };
+
+        gpu_gmu: gmu@3d6a000 {
+            compatible = "qcom,gpu-gmu";
+            reg = <0 0x3d6a000 0 0x30000>,
+                  <0 0xb290000 0 0x10000>,
+                  <0 0xb490000 0 0x10000>;
+            reg-names = "kgsl_gmu_reg", "kgsl_gmu_pdc_cfg", "kgsl_gmu_pdc_seq";
+            interrupts = <0 304 4>,
+                         <0 305 4>;
+            #address-cells = <1>;
+            #size-cells = <0>;
+
+            gmu_user: gmu_user {
+                compatible = "qcom,smmu-gmu-user-cb";
+                iommus = <&kgsl_smmu 0x4 0x400>;
+            };
+
+            gmu_kernel: gmu_kernel {
+                compatible = "qcom,smmu-gmu-kernel-cb";
+                iommus = <&kgsl_smmu 0x5 0x400>;
+            };
+        };
+
+        /*
+         * GPU SMMU. This closed the "UFS/GPU stream ID" blocker for the GPU
+         * half; UFS turned out to have no iommus property at all.
+         */
+        kgsl_smmu: kgsl-smmu@3da0000 {
+            compatible = "qcom,kgsl-smmu-v2";
+            reg = <0 0x3da0000 0 0x10000>;
+            #iommu-cells = <2>;
+            status = "disabled";
+
+            gfx3d_user: gfx3d_user {
+                compatible = "qcom,smmu-kgsl-cb";
+                iommus = <&kgsl_smmu 0x0 0x401>;
+            };
+
+            gfx3d_secure: gfx3d_secure {
+                compatible = "qcom,smmu-kgsl-cb";
+                iommus = <&kgsl_smmu 0x2 0x400>;
+            };
+        };
+
+        /*
+         * Apps SMMU: phandle 0x47 in the device tree. Every other stream ID in
+         * the inventory (IPA 0x5c0-0x5c3, GPI 0x5b6, qcedev 0x584-0x59f,
+         * display 0x820/0x821, camera, video, NPU) hangs off this node.
+         */
+        apps_smmu: apps-smmu@15000000 {
+            compatible = "qcom,qsmmu-v500";
+            reg = <0 0x15000000 0 0x100000>,
+                  <0 0x15182000 0 0x20>;
+            #global-interrupts = <2>;
+            #iommu-cells = <2>;
+            status = "disabled";
+        };
+
+        /* TODO from reviewed source: GENI SPI wiring per SE, clocks and resets. */
+    };
+};

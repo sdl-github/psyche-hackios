@@ -1,0 +1,19 @@
+# Mu-Silicium device config for Xiaomi 12X (psyche).
+# Values marked TODO must come from the vendor firmware / a built UEFI FD.
+[boot_shim]
+requires_kernel_header = true
+
+[uefi_fd]
+base = 0x9FC00000 # uefiplatLA.cfg "UEFI FD" region, from xbl_a.img
+size = 0x00300000 # 3 MiB FD window, same source
+
+[boot_image_kernel]
+kernel_compression = "gzip"
+append_dtb = true
+
+[boot_image]
+header_version = 0
+base = 0x00000000
+kernel_offset = 0x8000
+tags_offset = 0x1e00000
+pagesize = 4096

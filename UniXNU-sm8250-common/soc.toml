@@ -1,0 +1,11 @@
+"schema_version" = 2
+
+["soc"]
+"name" = "sm8250"
+"description" = "Qualcomm SM8250 / SM8250-AC (Kona)"
+"source_repository" = "https://github.com/torvalds/linux"
+"source_revision" = "389a0144c511316cf21d5dc2aa30028de87f9d00"
+
+["components"]
+"include" = ["ArmCpu", "ArmDTPlatform"]
+# Adreno740 / AdrenoMetal target A740 / SM8550 and are not applicable here.

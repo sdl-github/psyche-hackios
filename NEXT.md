@@ -1,0 +1,169 @@
+# NEXT — 从“固件能跑”到“菜单出现”
+
+> 交接文档。回家后只需要告诉我一件事：**uefi-psyche 构建树的路径**（见 §3）。
+> 其余命令都已验证过，可直接照抄。
+
+状态时间点：`3b9eb1c`（2026-11-23）
+
+---
+
+## 1. 现在走到哪了
+
+**Stage 1（UEFI）已在真机验证通过。**
+
+- `boot_b` 刷入 UniXNU 打包的镜像后，设备离开 fastboot，SEC/PEI/DXE 全部运行；
+- 面板输出 `Project Silicium for Xiaomi 12X` 和 tzapps/PIL 保留区信息；
+- 打印完这几行**停住不动**：BDS 找不到可启动项（`uefiplatLA.cfg` 的
+  `DefaultBDSBootApp = LinuxLoader`，而 FD 里没有 UniXNU / 没有 payload 卷）。
+
+**Stage 2（UniXNU 菜单）未达成**：当前 FD 是纯 SiliciumPkg 固件，
+内层 FV 里只有 `SimpleFbDxe`、`RamManagerDxe`、`SmBiosTableDxe`、`UFPLoader` 等，
+`UniXNU` / `DarwinBoot` / `GopFramebuffer` 一个都没有。
+
+---
+
+## 2. 这轮定下来的硬事实（别再重复踩）
+
+### 2.1 这台 ABL 的 `fastboot boot` 是桩
+
+- 8 种镜像形态全部回 `Booting OKAY`，但 `getvar` 在 12–13 ms 后照常应答并持续存活；
+- 静置 25 秒不干扰也一样，镜像从未被执行；
+- 结论：**只有刷写槽位能执行镜像**，`fastboot boot` 不要再用。
+
+### 2.2 boot 镜像必须是 stock 格式
+
+| 参数 | 必须值 | 说明 |
+|---|---|---|
+| `header_version` | **3** | v0 会被静默丢弃 |
+| `kernel_compression` | **none** | gzip 流不被接受（未压缩但尺寸对不上时 ABL 回 `Load Error`） |
+| `os_version` / `os_patch_level` | `11.0.0` / `2022-05`（`0x16000165`） | 从官方 `boot.img` 抄的，0 会被拒 |
+| `pagesize` | 4096 | |
+
+对应配置已写进 `uefi-min/Resources/Configs/psyche.toml`。
+注意 `unixnu bootimg` **只读 `[boot_image]`**，`[boot_image_kernel]` 是给 Mu-Silicium 工具用的，
+两处都写了同样的值。`append_dtb` 这个键目前没人读，DTB 总是被追加到内核尾部。
+
+### 2.3 DTS 修过的坑
+
+- `memory@80000000` 的 size 必须占两个 cell（`<0 0x80000000 0x2 0x00000000>`），
+  否则 dtc 把 8 GiB 截断成 0 字节；
+- 共享 DTSI 根节点补了 `interrupt-parent = <&intc>`，合并树现在零警告。
+
+### 2.4 产物指纹
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `fd/SILICIUM_UEFI.fd` | 3145728 | `51d7138fe4d93798b0ff6e2204ee46c9ec43a246598754432c628294ea2f5f16` |
+| `out/.../boot/boot.img`（已刷入设备的版本） | 3158016 | `765c6367190ab1263ea909c25ac6f51d6dcd26f5fdad48cd806878262ac1f2cb` |
+| `/tmp/opencode/psyche.dtb` | 5096 | `1ea3067e14ad808f9eb862f64b9d2dc58719778ba779c302cda61f889f240c17` |
+
+---
+
+## 3. 需要的东西（回家后只缺这个）
+
+FD 是在 macOS 上编的，构建树位置从 PDB 路径可以确认：
+
+```
+/Users/sdl/Projects/hackios-xiaomi12x/.cache/reference/uefi-sheng-main/
+├── Platforms/Xiaomi/psychePkg/          ← psyche.dsc / psyche.fdf / 平台内存表
+├── Silicon/Qualcomm/KonaPkg/
+└── Common/{Mu, Mu_OEM_Sample, Mu_Basecore}
+```
+
+把上面三个目录（或整个 `uefi-sheng-main`）拷到本机任意位置，例如：
+
+```
+/home/sdl/psyche-hackios/uefi-psyche/
+```
+
+然后告诉我路径。EDK2（`mu_basecore`）、XNU 源码、驱动都已经在
+`UniXNU/out/feeds/` 和仓库里，不需要再拉。
+
+---
+
+## 4. 拿到路径后要跑的命令
+
+```sh
+cd /home/sdl/psyche-hackios
+
+# 0) 重新编 DTB（当前只有 /tmp 下的临时产物）
+dtc -I dts -O dtb \
+    -i UniXNU-sm8250-common/dts \
+    -o build/psyche/psyche.dtb \
+    UniXNU-psyche/dts/psyche.dtsi
+
+# 1) 用新树编固件（把 {tree}/package 和 {tree}/drivers/DarwinBoot 打进去）
+cd UniXNU
+./unixnu build firmware -D ../UniXNU-psyche --uefi ../uefi-psyche
+
+# 2) 检查 FD 体积不超过 0x300000，并确认 UniXNU.efi 在卷里
+ls -l ../uefi-psyche/Build/psychePkg/*/FV/SILICIUM_UEFI.fd
+
+# 3) 打包 boot 镜像（沿用已验证的 v3 参数）
+./unixnu bootimg \
+    -D ../UniXNU-psyche \
+    --uefi ../uefi-psyche \
+    --fd ../uefi-psyche/Build/psychePkg/*/FV/SILICIUM_UEFI.fd \
+    --dtb ../build/psyche/psyche.dtb \
+    --ramdisk none
+
+# 4) 刷入 B 槽并切换
+fastboot flash boot_b out/psyche/ipados-17.7.11-21H461/psyche/boot/boot.img
+fastboot --set-active=b
+fastboot reboot
+```
+
+验证点：设备离开 fastboot 后屏幕应出现 **UniXNU 菜单**（不再是停在 tzapps/PIL 那几行）。
+
+---
+
+## 5. 设备当前状态与恢复
+
+- 序列号 `62316bf4`，`unlocked: yes`，`critical unlocked: true`，`slot-count: 2`；
+- **当前 active 槽是 b**，`boot_b` 是我们的镜像，`vbmeta_b` 是 `avbtool` 生成的 flags=3（校验关闭）；
+- **A 槽分区内容未修改**（`boot_a` 仍是官方镜像）；这台机器的 Android 本身起不来
+  （在我们操作之前就是如此），所以 A 槽不是可用的“回滚系统”。
+
+从 UEFI 回到 fastboot（UEFI 没有 USB 栈，fastboot 看不到设备）：
+
+```
+长按电源 10–15 秒关机 → 音量下 + 电源
+```
+
+切回 A 槽 / 复位元数据：
+
+```sh
+fastboot --set-active=a     # 会把 retry-count 复位成 7、unbootable 置 no
+```
+
+---
+
+## 6. 之后的阶段（对应 `docs/porting/bring-up.md`）
+
+| 阶段 | 目标 | 现在缺什么 |
+|---|---|---|
+| 2. UniXNU | 菜单出现，配置被解析 | 本次要做的：FD 里加 `UniXNUPkg` |
+| 3. Payload | 读到 `unixnu.toml` 和 payload 文件 | payload 镜像：kernel、ADT、trust cache、ramdisk |
+| 4. DarwinBoot | 校验 kernel/ADT/trust cache 并退出 boot services | 内核 + trust cache |
+| 5. Kernel entry | XNU 打印版本、平台专家匹配 ADT | 有效的 `unique-chip-id`、可用内核 |
+| 6. Storage/root | userdata 上挂 OS/SystemOS | IPSW + Data seed |
+
+顺带待办：
+
+- **曲面屏遮挡**：目前只能靠面板读日志，边缘几行看不见；接串口或补 QR 日志导出会好很多；
+- `fastboot boot` 是桩这件事已写进 `porting.toml` 的 firmware 区，别再按 bring-up 文档里的
+  `fastboot boot` 流程走；
+- UniXNU 文档/tool 不一致（`kernel_compression` 表名、`append_dtb` 无人读）值得给上游提 issue。
+
+---
+
+## 7. 提交记录
+
+```
+3b9eb1c docs(porting): record the device boot evidence for the firmware area
+e19b382 feat(psyche): boot the firmware on the device and fix the device tree
+58d8be5 Initial commit
+```
+
+`python3 UniXNU/scripts/porting-record.py check --device ../UniXNU-psyche`
+→ `psyche: 13 structured areas checked`

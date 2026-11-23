@@ -44,7 +44,7 @@ ENABLE_SECUREBOOT = "0"
 
 [payload]
 volume = "PSYCHE"
-size_mib = 192
+size_mib = 96
 loader = "firmware"
 title = "UniXNU"
 kernel_args = ["-v", "serial=3"]

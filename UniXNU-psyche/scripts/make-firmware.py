@@ -103,7 +103,13 @@ def payload_image(root):
     return matches[-1] if matches else None
 
 
+BOARD_MAP = Path(__file__).resolve().parent.parent / "firmware/MemoryMapLib.c"
+
+
 def make_package(uefi, unixnu, payload):
+    board_map = BOARD_MAP
+    if not board_map.is_file():
+        fail(f"{board_map} missing: the board memory map is a tracked file")
     source = uefi / "Platforms/Xiaomi/aliothPkg"
     target = uefi / "Platforms/Xiaomi/psychePkg"
     if not source.is_dir():
@@ -132,6 +138,22 @@ def make_package(uefi, unixnu, payload):
     for name in ("APRIORI.inc", "DXE.inc", "RAW.inc"):
         # Binaries/alioth/... stays: those are the prebuilt SM8250-AC drivers.
         edit(target / "Include" / name, rename)
+
+    # Board memory map. aliothPkg ships the K40 map, whose gaps leave the
+    # ABL-provided device tree (x0, e.g. 0xA5DFD000) unmapped and fault on the
+    # first read. This file is generated from uefiplatLA.cfg extracted from this
+    # board's xbl_a.img; TZApps is trimmed to 0x03C00000 because the vendor
+    # table overlaps PIL Reserved by 2 MiB.
+    shutil.copyfile(board_map, target / "Library/MemoryMapLib/MemoryMapLib.c")
+
+    # The payload ramdisk must be published before the disk stack binds and
+    # before UniXNU scans for a configuration volume.
+    apriori = target / "Include/APRIORI.inc"
+    edit(apriori, lambda text: text.replace(
+        "  INF Binaries/psyche/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf",
+        "  # Publish the payload ramdisk before DiskIo/Fat bind and before the app scans\n"
+        "  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+        "  INF Binaries/psyche/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf", 1))
 
     def platform(text):
         return re.sub(r"PLATFORM_GUID(\s*)=(\s*)[0-9A-Fa-f-]{36}",

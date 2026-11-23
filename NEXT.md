@@ -334,3 +334,68 @@ fastboot reboot
   已在设备上验证出菜单的那一版（`boot.img` sha256 `99c81fb3…`）。
 - A 槽分区内容未动；这台机器的 A 槽 Android 本来就起不来。
 - 从 UEFI 回到 fastboot：长按电源 10–15 秒 → 音量下 + 电源。
+
+---
+
+## 11. 2026-11-23 晚：payload 进 FD 后的三个坑
+
+环境：家里这台 Mac（x86_64）+ 192.168.1.5 的 Ubuntu 容器编内核/payload。
+
+### 11.1 内存表被 alioth 覆盖 → `Data abort: Translation fault`
+
+`make-firmware.py` 从 `aliothPkg` 生成 `psychePkg` 时，连 `MemoryMapLib` 一起抄了 K40 的表。
+ABL 传给 UEFI 的 x0（DTB 地址）是 `0xA5DFD000`，在 K40 表里没有任何 region 覆盖
+（K40 的 PIL 只到 `0x92700000`），DXE 读它就翻译错误。
+
+修法：内存表变成**仓库里的受管文件** `UniXNU-psyche/firmware/MemoryMapLib.c`
+（由 `uefiplatLA.cfg` 生成），`make-firmware.py` 在生成后覆盖回去。
+
+### 11.2 厂商表自己重叠 2 MiB
+
+用真表后 SEC 报：
+
+```
+"TZApps Reserved" (0x82400000) and "PIL Reserved" (0x86000000) Overlap!
+```
+
+`uefiplatLA.cfg` 里 TZApps 是 `0x82400000 + 0x03E00000`（到 `0x86200000`），
+而 PIL 从 `0x86000000` 开始。把 TZApps 收成 `0x03C00000`，正好接上。
+
+### 11.3 RamDiskDxe 发布得比菜单晚 → `no boot entry found`
+
+驱动本身没问题，实测：
+
+```
+UNIXNURAMDISK: x0 = 0xA5DFD000 (hob size 0x8)
+UNIXNURAMDISK: device tree at 0xa5dfd000, 922380 bytes
+UNIXNURAMDISK: initrd 0xA9FFE000-0xAFFFFE00 rounded to 0x6000000 bytes
+UNIXNURAMDISK: initrd block device 0xa9ffe000 size 0x6000BE Success
+```
+
+但加载顺序是 `UniXNU.efi` → `UniXNURamDiskDxe.efi`，App 扫盘时卷还不存在，
+于是回落到内置配置。修法两处：
+
+1. `APRIORI.inc` 里把 `UniXNURamDiskDxe` 排在 `DiskIoDxe` 之前（脚本自动插入）；
+2. 驱动发布 BlockIo 后立刻 `ConnectController`，不等 BDS。
+
+### 11.4 其他
+
+- payload 从 192 MiB 缩到 **96 MiB**：`boot_b` 只有 192 MiB，192 MiB ramdisk + 头会
+  `Volume Full`。payload 里只有 kernel(49 MB)+ADT，96 MiB 够。
+- `fastboot boot` 果然是桩：只有 `flash boot_b` + `set_active b` 才真正执行。
+- 设备回到 fastboot 的方法：长按电源 10–15 秒 → 音量下 + 电源。
+
+### 11.5 换机器继续：哪些东西在仓库里
+
+| 路径 | 说明 |
+| --- | --- |
+| `UniXNU/` | 上游源码 + `package/UniXNUPkg/Driver/UniXNURamDiskDxe` 的 ConnectController 改动 |
+| `UniXNU-psyche/` | 板级仓库：`firmware/MemoryMapLib.c`（真内存表）、`scripts/make-firmware.py`、`scripts/bootimg.sh`、`dts/` |
+| `UniXNU-sm8250-common/` | SoC DTS（宏已展开、timebase、iommu-cells） |
+| `fd/SILICIUM_UEFI.fd` | 预编译卷（Stage-1 用） |
+
+不在仓库里、需要重新生成的：`uefi-psyche/`（clone uefi-sheng）、`UniXNU/out/`
+（`unixnu fetch`）、`payload.img`（Linux 上编）、IPSW。
+
+macOS 本机还要装：`dtc`（`make NO_YAML=1 NO_PYTHON=1 dtc`）、`llvm-objcopy`
+（LLVM 15）、`python3.12`（`tomllib`）。

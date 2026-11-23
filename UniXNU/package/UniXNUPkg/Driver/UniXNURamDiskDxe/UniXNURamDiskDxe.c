@@ -235,6 +235,7 @@ PublishInitrd (
   if ((StartProp == NULL) || (EndProp == NULL) ||
       ((StartLength != 4) && (StartLength != 8)) || ((EndLength != 4) && (EndLength != 8)))
   {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: chosen=%d startlen=%d endlen=%d\n", (INT32)Chosen, StartLength, EndLength));
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\n"));
     return;
   }
@@ -312,6 +313,12 @@ PublishInitrd (
                   NULL
                   );
   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd block device 0x%lx size 0x%lx %r\n", Start, End - Start, Status));
+  if (!EFI_ERROR (Status)) {
+    //
+    // Let the disk and filesystem drivers bind now instead of waiting for BDS.
+    //
+    gBS->ConnectController (Handle, NULL, NULL, TRUE);
+  }
 }
 
 EFI_STATUS
@@ -325,6 +332,7 @@ UniXNURamDiskDxeEntry (
   UINT64             Dtb;
 
   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
+  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: entry arg HOB %p\n", Hob));
   if (Hob == NULL) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
     return EFI_SUCCESS;
@@ -335,6 +343,7 @@ UniXNURamDiskDxeEntry (
   }
 
   Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
+  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 = 0x%lx (hob size 0x%x)\n", Dtb, (UINT32)GET_GUID_HOB_DATA_SIZE (Hob)));
   if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
     return EFI_SUCCESS;

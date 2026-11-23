@@ -149,11 +149,17 @@ def make_package(uefi, unixnu, payload):
     # The payload ramdisk must be published before the disk stack binds and
     # before UniXNU scans for a configuration volume.
     apriori = target / "Include/APRIORI.inc"
-    edit(apriori, lambda text: text.replace(
-        "  INF Binaries/psyche/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf",
-        "  # Publish the payload ramdisk before DiskIo/Fat bind and before the app scans\n"
-        "  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
-        "  INF Binaries/psyche/MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf", 1))
+
+    def add_ramdisk_first(text):
+        marker = "MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf"
+        for line in text.splitlines():
+            if marker in line:
+                return text.replace(
+                    line,
+                    "  # Publish the payload ramdisk before DiskIo/Fat bind and before the app scans\n"
+                    "  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n" + line, 1)
+        fail("APRIORI.inc has no DiskIoDxe entry to anchor the ramdisk module")
+    edit(apriori, add_ramdisk_first)
 
     def platform(text):
         return re.sub(r"PLATFORM_GUID(\s*)=(\s*)[0-9A-Fa-f-]{36}",

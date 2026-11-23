@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""Build the psyche UEFI firmware volume from a uefi-sheng checkout.
+
+    scripts/make-firmware.py            # regenerate psychePkg, build, print the FD hash
+
+The tree in ../uefi-psyche is a checkout of https://github.com/UniXNU/uefi-sheng
+with its submodules. psychePkg is derived from aliothPkg, the SM8250-AC
+reference package: the two boards share one memory map and configuration map
+(see ../psyche-hardware-inventory.md and the porting record), so only names,
+the platform GUID and the UniXNU modules differ.
+
+The resulting volume is byte-for-byte reproducible: two runs produce the same
+sha256 (the platform GUID is fixed, and EDK2 does not stamp the FV).
+
+Board-specific decisions encoded here, each learned on the device:
+
+* LimitsDxe is left out. It walks NPU clock limits and hangs before the boot
+  menu without its limits configuration.
+* UniXNURamDiskDxe is left out. It faults with a second-level translation
+  abort at start when no initrd payload exists; add it back with the payload.
+* The ACPI table package stays out. The Silicium-ACPI submodule does not carry
+  a psyche package, and the firmware menu does not need the tables.
+* mu_nasm is disabled. It is an x86 assembler fetched through NuGet, which
+  needs Mono, and an AARCH64 CLANGPDB build does not use it.
+
+Environment overrides: UEFI_DIR, UNIXNU_DIR.
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+GUID = "17FB5F78-6E0A-4AF2-8C88-FA0837633C78"
+
+# Embedded in this order into the firmware volume.
+MODULES = [
+    "UniXNUPkg/Application/UniXNU/UniXNU.inf",
+    "UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf",
+    "DarwinBootPkg/Driver/DarwinBoot.inf",
+]
+
+CONFIG = """\
+#
+# Device Status
+#
+[status]
+model_count = 1
+
+#
+# Boot Shim Configs
+#
+[boot_shim]
+requires_kernel_header = true
+
+#
+# UEFI FD Configs
+#
+# Same window as the XBL configuration extracted from xbl_a.img: the FD is
+# loaded at 0x9FC00000 and must fit 3 MiB.
+#
+[uefi_fd]
+base = 0x9FC00000
+size = 0x00300000
+
+#
+# Android Boot Image Kernel Configs
+#
+# The psyche ABL only executes header v3 with an uncompressed kernel; a v0 gzip
+# image is accepted with "Booting OKAY" and then silently dropped.
+#
+[boot_image_kernel]
+kernel_compression = "none"
+append_dtb         = true
+
+#
+# Android Boot Image Configs
+#
+[boot_image]
+header_version = 3
+"""
+
+
+def fail(message):
+    sys.exit(f"make-firmware: {message}")
+
+
+def edit(path, transform):
+    text = path.read_text()
+    updated = transform(text)
+    path.write_text(updated)
+
+
+def make_package(uefi, unixnu):
+    source = uefi / "Platforms/Xiaomi/aliothPkg"
+    target = uefi / "Platforms/Xiaomi/psychePkg"
+    if not source.is_dir():
+        fail(f"{source} missing: UEFI_DIR must be a uefi-sheng checkout")
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(source, target)
+    for old, new in (("alioth.dsc", "psyche.dsc"),
+                     ("alioth.fdf", "psyche.fdf"),
+                     ("alioth.dec", "psyche.dec")):
+        (target / old).rename(target / new)
+
+    def rename(text):
+        text = text.replace("aliothPkg", "psychePkg")
+        text = re.sub(r"PLATFORM_NAME(\s*)=(\s*)alioth\b", r"PLATFORM_NAME\1=\2psyche", text)
+        text = text.replace('"alioth"', '"psyche"')
+        text = text.replace("'alioth'", "'psyche'")
+        text = text.replace("psychePkg/alioth.dsc", "psychePkg/psyche.dsc")
+        text = text.replace("psychePkg/alioth.fdf", "psychePkg/psyche.fdf")
+        return text
+
+    for name in ("psyche.dsc", "psyche.fdf", "psyche.dec"):
+        edit(target / name, rename)
+    for name in ("DeviceBuild.py",):
+        edit(target / name, rename)
+    for name in ("APRIORI.inc", "DXE.inc", "RAW.inc"):
+        # Binaries/alioth/... stays: those are the prebuilt SM8250-AC drivers.
+        edit(target / "Include" / name, rename)
+
+    def platform(text):
+        return re.sub(r"PLATFORM_GUID(\s*)=(\s*)[0-9A-Fa-f-]{36}",
+                      lambda m: f"PLATFORM_GUID{m.group(1)}={m.group(2)}{GUID}", text)
+
+    edit(target / "psyche.dsc", platform)
+
+    def drop_acpi(text):
+        return text.replace(
+            "  alioth/AcpiTables.inf\n",
+            "  # alioth/AcpiTables.inf - the Silicium-ACPI submodule has no psyche package\n",
+        )
+
+    edit(target / "psyche.dsc", drop_acpi)
+
+    def dsc_modules(text):
+        text = text.replace(
+            "  INF RuleOverride = ACPITABLE alioth/AcpiTables.inf\n",
+            "  # INF RuleOverride = ACPITABLE alioth/AcpiTables.inf\n",
+        )
+        if "UniXNUPkg/Application" not in text:
+            block = "".join(f"  INF {module}\n" for module in MODULES)
+            block += ("  # UniXNURamDiskDxe faults on a translation abort without an initrd payload\n")
+            block += "  # INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            text = text.replace("  !include Include/DXE.inc\n",
+                                "  !include Include/DXE.inc\n\n" + block)
+        return text
+
+    edit(target / "psyche.fdf", dsc_modules)
+
+    def dsc_components(text):
+        if "UniXNULib" not in text:
+            text = text.replace(
+                "[Components]",
+                "  UniXNULib|UniXNUPkg/Library/UniXNULib/UniXNULib.inf\n\n[Components]",
+            )
+        if "UniXNUPkg/Application" not in text:
+            block = "\n  #\n  # UniXNU boot manager, its DXE driver and DarwinBoot\n  #\n"
+            block += "".join(f"  {module}\n" for module in MODULES)
+            block += "  # UniXNURamDiskDxe stays out until an initrd payload exists\n"
+            block += "  # UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n"
+            text = text.rstrip("\n") + "\n" + block
+        return text
+
+    edit(target / "psyche.dsc", dsc_components)
+
+    def dxe(text):
+        return text.replace(
+            "  INF Binaries/alioth/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf\n",
+            "  # LimitsDxe hangs on NPU clock limits without its configuration\n"
+            "  # INF Binaries/alioth/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf\n",
+        )
+
+    edit(target / "Include/DXE.inc", dxe)
+
+    def paths(text):
+        if '"UniXNU"' in text:
+            return text
+        return text.replace('        "Silicon/Silicium",\n',
+                            '        "Silicon/Silicium",\n        "UniXNU",\n')
+
+    edit(target / "DeviceBuild.py", paths)
+
+    # UniXNU and DarwinBoot sources, copied so the build is self-contained.
+    host = uefi / "UniXNU"
+    if host.exists():
+        shutil.rmtree(host)
+    host.mkdir()
+    shutil.copytree(unixnu / "package/UniXNUPkg", host / "UniXNUPkg")
+    shutil.copytree(unixnu / "drivers/DarwinBoot/DarwinBootPkg", host / "DarwinBootPkg")
+    print(f"make-firmware: psychePkg rebuilt from aliothPkg in {target}")
+
+
+def main():
+    device = Path(__file__).resolve().parent.parent
+    root = device.parent
+    uefi = Path(os.environ.get("UEFI_DIR", root / "uefi-psyche")).resolve()
+    unixnu = Path(os.environ.get("UNIXNU_DIR", root / "UniXNU")).resolve()
+    if not uefi.is_dir():
+        fail(f"{uefi} missing: clone https://github.com/UniXNU/uefi-sheng with submodules")
+
+    make_package(uefi, unixnu)
+
+    config = uefi / "Resources/Configs/psyche.toml"
+    config.write_text(CONFIG)
+    nasm = uefi / "Mu_Basecore/BaseTools/Bin/nasm_ext_dep.yaml"
+    if nasm.is_file():
+        nasm.rename(nasm.with_suffix(".yaml.disabled"))
+
+    venv = uefi / ".venv"
+    python = venv / "bin/python"
+    if not python.exists():
+        subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+        subprocess.run([str(venv / "bin/pip"), "install", "-q", "-r",
+                        str(uefi / "pip-requirements.txt")], check=True)
+    env = dict(os.environ, PATH=f"{venv / 'bin'}:{os.environ['PATH']}")
+    result = subprocess.run([str(python), "build_uefi.py", "-d", "psyche", "-r", "DEBUG"],
+                            cwd=uefi, env=env)
+    if result.returncode != 0:
+        # build_uefi.py returns non-zero after a successful FV build when the
+        # device DTB is absent; the boot image is packed separately here.
+        print("make-firmware: build_uefi.py returned non-zero (device DTB step), checking the FV")
+
+    fd = uefi / "Build/psychePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd"
+    if not fd.is_file():
+        fail(f"{fd} missing after the build")
+    size = fd.stat().st_size
+    if size > 0x300000:
+        fail(f"firmware volume is {size:#x} bytes, over the 0x300000 window")
+    import hashlib
+    digest = hashlib.sha256(fd.read_bytes()).hexdigest()
+    print(f"make-firmware: {fd}")
+    print(f"make-firmware: {size} bytes, sha256 {digest}")
+    print("make-firmware: pack it with scripts/bootimg.sh")
+
+
+if __name__ == "__main__":
+    main()

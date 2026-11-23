@@ -10,9 +10,12 @@ compares the shared device tree against the pinned mainline revision.
 
 Stage 1 is verified on the device. `boot_b` holding the packed image (header v3,
 uncompressed kernel, `os_version` `0x16000165`) leaves fastboot, runs SEC/PEI/DXE
-and prints the Silicium banner on the panel. There is no UniXNU menu yet: the
-firmware volume carries SiliciumPkg only, with no `UniXNUPkg` and no block driver
-for the phone's storage.
+and prints the Silicium banner on the panel.
+
+Stage 2 is verified too: the firmware volume is built from public sources
+(`scripts/make-firmware.py`) and carries `UniXNU`, `UniXNUDxe` and `DarwinBoot`,
+and the UniXNU menu appears on the panel. The volume has no payload yet, so the
+menu has nothing to boot.
 
 `board.example` is `false`. The SoC feed still resolves from a local checkout,
 so `unixnu status` reports the build as not reproducible.
@@ -24,6 +27,8 @@ so `unixnu status` reports the build as not reproducible.
   `proprietary-files.txt`)
 - SoC scaffold: `../UniXNU-sm8250-common`, pinned in `soc.toml` to
   torvalds/linux commit `389a0144c511316cf21d5dc2aa30028de87f9d00`
+- Firmware tree: `../uefi-psyche`, a checkout of
+  https://github.com/UniXNU/uefi-sheng with submodules (gitignored)
 
 ## Boot image rules
 
@@ -35,16 +40,16 @@ never jumps, so only a slot write executes an image.
 
 ## Blockers
 
-Include `UniXNUPkg` and `DarwinBoot` in the firmware volume (needs the
-`uefi-psyche` platform tree); decide the payload transport, since the current FD
-has no UFS driver; fill UniqueChipID; select an IPSW and its kernel inputs.
-Still missing hardware data: QCA6390 node/firmware, codec and regulator
-inventory. Publishing the SM8250 common repository and pinning it in `feeds.toml`
-removes the local-source warning.
+Build the payload (kernel, ADT, trust cache, ramdisk) and wire it to the menu;
+fill UniqueChipID; select an IPSW and its kernel inputs. Still missing hardware
+data: QCA6390 node/firmware, codec and regulator inventory. Publishing the
+SM8250 common repository and pinning it in `feeds.toml` removes the local-source
+warning. The firmware has no readable log channel yet: the panel is the only
+output, and the QR exporter is not wired.
 
 ## Layout
 
 `board.toml`, `feeds.toml`, `porting.toml`, `proprietary-files.txt`,
 `configs/psyche_defconfig`, `dts/psyche.dtsi`, `scripts/bootimg.sh`
-(DTB + boot image), `.github/workflows/porting-record.yml`, empty
-`patches/xnu/series`.
+(DTB + boot image), `scripts/make-firmware.py` (firmware volume),
+`.github/workflows/porting-record.yml`, empty `patches/xnu/series`.

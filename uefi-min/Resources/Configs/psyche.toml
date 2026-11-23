@@ -8,12 +8,20 @@ base = 0x9FC00000 # uefiplatLA.cfg "UEFI FD" region, from xbl_a.img
 size = 0x00300000 # 3 MiB FD window, same source
 
 [boot_image_kernel]
-kernel_compression = "gzip"
+# The psyche ABL silently drops a v0/gzip image: it prints "Booting OKAY" and
+# returns to fastboot without jumping. The stock boot image is header v3 with
+# an uncompressed kernel, and the same shape boots.
+kernel_compression = "none"
 append_dtb = true
 
 [boot_image]
-header_version = 0
-base = 0x00000000
-kernel_offset = 0x8000
-tags_offset = 0x1e00000
+# Header v3 has no load addresses; ABL places the kernel at 0x80000000 + 0x8000.
+# os_version copies the stock boot image (Android 11.0.0, patch 2022-05);
+# the loader refuses the 0 that mkbootimg defaults to.
+# kernel_compression lives here for `unixnu bootimg`; it reads [boot_image]
+# only, while the Mu-Silicium tools use [boot_image_kernel].
+header_version = 3
+kernel_compression = "none"
+os_version = "11.0.0"
+os_patch_level = "2022-05"
 pagesize = 4096

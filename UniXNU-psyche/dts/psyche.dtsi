@@ -29,7 +29,8 @@
      */
     memory@80000000 {
         device_type = "memory";
-        reg = <0 0x80000000 0 0x200000000>;
+        /* size needs two cells: 0x2_00000000 is 8 GiB, a single cell truncates it to zero. */
+        reg = <0 0x80000000 0x2 0x00000000>;
     };
 
     reserved-memory {

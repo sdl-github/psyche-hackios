@@ -18,6 +18,9 @@
  */
 
 / {
+    /* Every peripheral interrupt on Kona is a GIC SPI or PPI. */
+    interrupt-parent = <&intc>;
+
     cpus {
         #address-cells = <2>;
         #size-cells = <0>;
@@ -125,8 +128,6 @@
             reg-names = "kgsl_gmu_reg", "kgsl_gmu_pdc_cfg", "kgsl_gmu_pdc_seq";
             interrupts = <0 304 4>,
                          <0 305 4>;
-            #address-cells = <1>;
-            #size-cells = <0>;
 
             gmu_user: gmu_user {
                 compatible = "qcom,smmu-gmu-user-cb";

@@ -1,7 +1,7 @@
-# Local workspace source (absolute path required by the fetcher). Replace git with the published HTTPS URL before sharing;
-# keep this revision once the repository is published at that URL.
+# Local workspace copy of the shared SoC repository. Schema 2 resolves a relative
+# path against this file's directory, so the checkout works on any host.
+# Replace with the published HTTPS URL and pin its commit before sharing.
 [[source]]
 name = "sm8250"
 kind = "soc"
-git = "/work/UniXNU-sm8250-common"
-commit = "81f06a756f3859d2cb99c05117e0833e137e6c37"
+local = "../UniXNU-sm8250-common"

@@ -4,10 +4,18 @@ Board repository for Xiaomi 12X (`psyche`), SM8250 / Adreno650v3.
 
 ## State
 
-Hardware evidence is mostly collected. RAM map, UFS, GPU SMMU, GENI SPI, touch
-and panel values are in `dts/psyche.dtsi` and `porting.toml` (five areas are
-`device-verified`). `example = true` stays until a UEFI port and a published
-SM8250 feed exist; no image has ever been built or booted.
+Hardware evidence is collected, recorded and cross-checked: `porting.toml`
+carries six `device-verified` areas, and `../UniXNU-sm8250-common/docs/mainline-review.md`
+compares the shared device tree against the pinned mainline revision.
+
+Stage 1 is verified on the device. `boot_b` holding the packed image (header v3,
+uncompressed kernel, `os_version` `0x16000165`) leaves fastboot, runs SEC/PEI/DXE
+and prints the Silicium banner on the panel. There is no UniXNU menu yet: the
+firmware volume carries SiliciumPkg only, with no `UniXNUPkg` and no block driver
+for the phone's storage.
+
+`board.example` is `false`. The SoC feed still resolves from a local checkout,
+so `unixnu status` reports the build as not reproducible.
 
 ## Verified inputs
 
@@ -17,14 +25,26 @@ SM8250 feed exist; no image has ever been built or booted.
 - SoC scaffold: `../UniXNU-sm8250-common`, pinned in `soc.toml` to
   torvalds/linux commit `389a0144c511316cf21d5dc2aa30028de87f9d00`
 
+## Boot image rules
+
+This board's ABL only executes header **v3** with an **uncompressed** kernel and
+an OS version copied from the stock image (`11.0.0` / `2022-05`,
+`0x16000165`). `Resources/Configs/psyche.toml` in `uefi-min` carries those
+values. `fastboot boot` is a stub on this ABL: it prints `Booting OKAY` and
+never jumps, so only a slot write executes an image.
+
 ## Blockers
 
-Publish the SM8250 common repository and pin its commit in `feeds.toml`;
-provide a Mu-Silicium UEFI port for `psyche`; fill UniqueChipID; select an IPSW
-and its kernel inputs. Still missing hardware data: GMU firmware, QCA6390
-node/firmware, codec and regulator inventory.
+Include `UniXNUPkg` and `DarwinBoot` in the firmware volume (needs the
+`uefi-psyche` platform tree); decide the payload transport, since the current FD
+has no UFS driver; fill UniqueChipID; select an IPSW and its kernel inputs.
+Still missing hardware data: QCA6390 node/firmware, codec and regulator
+inventory. Publishing the SM8250 common repository and pinning it in `feeds.toml`
+removes the local-source warning.
 
 ## Layout
 
 `board.toml`, `feeds.toml`, `porting.toml`, `proprietary-files.txt`,
-`configs/psyche_defconfig`, `dts/psyche.dtsi`, empty `patches/xnu/series`.
+`configs/psyche_defconfig`, `dts/psyche.dtsi`, `scripts/bootimg.sh`
+(DTB + boot image), `.github/workflows/porting-record.yml`, empty
+`patches/xnu/series`.

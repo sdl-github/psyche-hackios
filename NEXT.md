@@ -185,3 +185,49 @@ e19b382 feat(psyche): boot the firmware on the device and fix the device tree
 
 `python3 UniXNU/scripts/porting-record.py check --device ../UniXNU-psyche`
 → `psyche: 13 structured areas checked`
+
+---
+
+## 8. 剩余待办
+
+### A. 主机侧即可，无外部依赖
+
+- [ ] 给上游提 issue：`kernel_compression` 在 `[boot_image]` 与 `[boot_image_kernel]`
+      之间不一致；`append_dtb` 无人读取；`fastboot boot` 在 vendor ABL 上是桩。
+- [ ] `dttest/` 标注为历史实验：里面的 `psyche.dtsi` 是双 bank 版本，已被
+      `UniXNU-psyche/dts/psyche.dtsi` 的单段 + `dram_hole` 取代，且旧编译产物有截断问题。
+- [ ] 发布 `UniXNU-sm8250-common`，把 `feeds.toml` 的 `local` 换成 HTTPS + commit，
+      消掉 `not reproducible: 1 local source(s)`。
+- [ ] `package.yml` 工作流：需要设备仓库的 `scripts/package.sh` 和一个公开的
+      `uefi-*` 固件仓库；两者都还没有，先不做。
+- [ ] 发布相关：`devices.toml` 登记 `psyche`、补 `docs/devices/models/psyche.md`
+      的中英双语页、加 `unixnu` GitHub topic。
+
+### B. 需要 `uefi-psyche` 平台树
+
+- [ ] 编出含 `UniXNUPkg` + `DarwinBoot` 的 FD，刷 `boot_b` 确认菜单出现（Stage 2）。
+- [ ] 决定 payload 怎么给：当前 FD **没有 UFS 驱动**，要么给 FD 加 `UfsDxe`，
+      要么走 UFP/USB 传输。
+- [ ] 清掉 `porting.toml` `firmware` 区里“FD 是在外部构建的”这条 limit。
+
+### C. 需要设备在场
+
+- [ ] 曲面屏遮挡：接串口，或实现 QR 日志导出（`porting.toml` diagnostics 区的 next_action）。
+- [ ] 每次刷写前先 `fastboot reboot bootloader`：这台 ABL 每次会话只接受一次 boot 尝试。
+- [ ] 用 `.cache/firmware/dumps/ddr.img` 交叉核对双 bank 内存映射（memory 区 next_action）。
+
+### D. 需要外部输入
+
+- [ ] 选定 IPSW：kernelcache、trust cache、Data seed（packaging 区）。
+- [ ] `UniqueChipID`（ADT 里 `unique_chip_id = "required"`，不写进仓库）。
+- [ ] 恢复 `.cache/firmware/dumps/`：`xbl_a.img`（FD 窗口/内存表）、`ddr.img`、
+      `a650_*` GPU 固件、`device-tree-live.dtb`。
+- [ ] Linux 内核工具链：`sudo UniXNU/scripts/linux/setup-toolchain.py`，另需 `mtools`。
+- [ ] QCA6390 节点/固件、codec、稳压器清单（network/audio/power 三个 planned 区）。
+
+### E. 内核与驱动（Stage 4 之后）
+
+- [ ] 接入 `ArmCpu`（`local-drivers/ArmCpu` 已有工作副本）、`QcomGeniSpi`、`GopFramebuffer`。
+- [ ] 按 storage 区的 next_action 资格验证 `CONFIG_XNU_NATIVE_UFS` 后再打开。
+- [ ] GPU：a650 GMU 固件 + Adreno 6xx 前端 ABI（gpu 区 next_action）。
+- [ ] 显示：在 UEFI GOP 里覆盖所需模式，而不是移植 mdss（display 区 next_action）。

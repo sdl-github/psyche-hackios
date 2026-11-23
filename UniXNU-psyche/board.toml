@@ -32,8 +32,10 @@ fd = "Build/psychePkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 packages = ["{uefi}", "{uefi}/Platforms/Xiaomi", "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample", "{uefi}/Mu_Basecore", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}"]
 
 [bootimg]
-# TODO: build the board DTB from the dumped vendor_boot_a / dtbo_a sources.
-# dtb = "build/psyche/psyche.dtb"
+# scripts/bootimg.sh compiles dts/psyche.dtsi into this path (relative to the
+# assembled tree, out/<device>/<os_profile>/<config>/tree), so `unixnu bootimg`
+# resolves the DTB without --dtb.
+dtb = "build/psyche/psyche.dtb"
 
 [firmware.defines]
 DEVICE_MODEL = "psyche"

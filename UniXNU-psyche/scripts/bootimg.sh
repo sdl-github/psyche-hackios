@@ -1,0 +1,68 @@
+#!/bin/sh
+# Build the board DTB and the Stage-1 boot image for psyche.
+#
+#   scripts/bootimg.sh            # dtc -> unixnu bootimg, prints the hashes
+#
+# The ABL on this board only boots header v3 with an uncompressed kernel; those
+# parameters live in Resources/Configs/psyche.toml inside uefi-min. The DTB goes
+# to <output>/tree/build/psyche/psyche.dtb, which is what board.toml
+# [bootimg] dtb points at, so `unixnu bootimg` needs no --dtb.
+#
+# Overrides: UNIXNU_DIR, UEFI_DIR, FD, SOC_DTS, DTB.
+set -eu
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+device=$(CDPATH= cd -- "$here/.." && pwd)
+root=$(CDPATH= cd -- "$device/.." && pwd)
+
+unixnu=${UNIXNU_DIR:-$root/UniXNU}
+uefi=${UEFI_DIR:-$root/uefi-min}
+fd=${FD:-$root/fd/SILICIUM_UEFI.fd}
+soc_dts=${SOC_DTS:-$root/UniXNU-sm8250-common/dts}
+source_dts=$device/dts/psyche.dtsi
+
+for path in "$unixnu" "$uefi" "$fd" "$soc_dts" "$source_dts"; do
+    [ -e "$path" ] || { echo "bootimg: missing $path" >&2; exit 1; }
+done
+
+out=$(cd "$unixnu" && ./unixnu status --json -D "$device" 2>/dev/null |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["output"])')
+
+dtb=${DTB:-$out/tree/build/psyche/psyche.dtb}
+mkdir -p "$(dirname "$dtb")"
+
+# dtc prints warnings on stderr and still exits 0, so treat any output as a failure.
+if warnings=$(dtc -I dts -O dtb -i "$soc_dts" -o "$dtb" "$source_dts" 2>&1 >/dev/null); then
+    [ -z "$warnings" ] || { echo "bootimg: dtc warned:" >&2; echo "$warnings" >&2; exit 1; }
+else
+    echo "bootimg: dtc failed" >&2
+    exit 1
+fi
+
+# The 8 GiB span needs two size cells; a single cell compiles to 0 bytes.
+reg=$(dtc -I dtb -O dts "$dtb" | tr -d '\t' | grep -A2 'memory@80000000' | grep 'reg =' || true)
+case "$reg" in
+    *"0x02 0x00"*) ;;
+    *) echo "bootimg: unexpected memory reg: $reg" >&2; exit 1 ;;
+esac
+cpus=$(dtc -I dtb -O dts "$dtb" | grep -cE '^\s+cpu@[0-9a-f]+ \{' || true)
+[ "$cpus" -eq 8 ] || { echo "bootimg: expected 8 cpus, found $cpus" >&2; exit 1; }
+
+cd "$unixnu"
+./unixnu bootimg -D "$device" --uefi "$uefi" --fd "$fd" --ramdisk none "$@"
+
+image=$out/boot/boot.img
+echo
+echo "dtb   $dtb"
+echo "image $image"
+sha256sum "$dtb" "$image"
+cat <<EOF
+
+Flash it (the ABL here ignores fastboot boot; only a slot write executes):
+
+    fastboot flash boot_b $image
+    fastboot --set-active=b
+    fastboot reboot
+
+Back to the A slot: fastboot --set-active=a
+EOF

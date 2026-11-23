@@ -49,7 +49,25 @@
   否则 dtc 把 8 GiB 截断成 0 字节；
 - 共享 DTSI 根节点补了 `interrupt-parent = <&intc>`，合并树现在零警告。
 
-### 2.4 产物指纹
+### 2.4 FD 里有什么、缺什么（决定 Stage 3 的形态）
+
+内层 FV 解压后 3,432,456 B，模块清单（从 PDB 路径提取）：
+
+```
+Acpi ArmGicDxe BdsDxe CapsuleRuntimeDxe Console CpuDxe DevicePathDxe Disk
+HiiDatabaseDxe MassStorage PCD PrintDxe RamManagerDxe ReportStatusCodeRouter
+ResetSystemRuntimeDxe SecurityStubDxe SetupBrowserDxe SimpleFbDxe SmbiosDxe
+SmBiosTableDxe StatusCodeHandler TimerDxe UFPLoader Variable WatchdogTimerDxe
+```
+
+- **没有任何 UFS / SCSI / NVMe / SDCC 驱动**（全为 0 次命中），所以固件读不到手机闪存上的分区；
+- USB 栈存在（378 次命中），UFP 相关字符串有 `LaunchUFPBootApp`、
+  `Failed to Locate UFP App Device Path!`、`PerformUFPBootAppTransition`；
+- 屏幕停住的位置与 `Failed to Locate UFP App Device Path!` 吻合：BDS 找不到启动项。
+
+推论：Stage 3 要么给 FD 加 UFS 驱动（要 `uefi-psyche` 树），要么走 UFP/USB 传输 payload。
+
+### 2.5 产物指纹
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
@@ -83,14 +101,11 @@ FD 是在 macOS 上编的，构建树位置从 PDB 路径可以确认：
 
 ## 4. 拿到路径后要跑的命令
 
+打包已经脚本化，DTB 会编译到 `board.toml [bootimg] dtb` 指定的位置
+（`<output>/tree/build/psyche/psyche.dtb`），所以 `unixnu bootimg` 不再需要 `--dtb`：
+
 ```sh
 cd /home/sdl/psyche-hackios
-
-# 0) 重新编 DTB（当前只有 /tmp 下的临时产物）
-dtc -I dts -O dtb \
-    -i UniXNU-sm8250-common/dts \
-    -o build/psyche/psyche.dtb \
-    UniXNU-psyche/dts/psyche.dtsi
 
 # 1) 用新树编固件（把 {tree}/package 和 {tree}/drivers/DarwinBoot 打进去）
 cd UniXNU
@@ -99,19 +114,22 @@ cd UniXNU
 # 2) 检查 FD 体积不超过 0x300000，并确认 UniXNU.efi 在卷里
 ls -l ../uefi-psyche/Build/psychePkg/*/FV/SILICIUM_UEFI.fd
 
-# 3) 打包 boot 镜像（沿用已验证的 v3 参数）
-./unixnu bootimg \
-    -D ../UniXNU-psyche \
-    --uefi ../uefi-psyche \
-    --fd ../uefi-psyche/Build/psychePkg/*/FV/SILICIUM_UEFI.fd \
-    --dtb ../build/psyche/psyche.dtb \
-    --ramdisk none
+# 3) 打包 boot 镜像：编 DTB + 校验 + 打包 + 打印哈希与刷机命令
+cd ..
+FD=../uefi-psyche/Build/psychePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd \
+  UniXNU-psyche/scripts/bootimg.sh
 
-# 4) 刷入 B 槽并切换
-fastboot flash boot_b out/psyche/ipados-17.7.11-21H461/psyche/boot/boot.img
+# 4) 刷入 B 槽并切换（脚本末尾会连哈希一起打印出来）
+fastboot flash boot_b UniXNU/out/psyche/ipados-17.7.11-21H461/psyche/boot/boot.img
 fastboot --set-active=b
 fastboot reboot
 ```
+
+`scripts/bootimg.sh` 现在做的事（已验证可复现 `765c6367…`）：
+
+1. `dtc` 编译 `dts/psyche.dtsi`，**stderr 有任何 warning 就失败**；
+2. 断言 memory 的 size 是两个 cell（防止再被截断成 0 字节）、CPU 节点是 8 个；
+3. 调 `unixnu bootimg`，然后打印 dtb / boot.img 的 SHA-256 和刷机命令。
 
 验证点：设备离开 fastboot 后屏幕应出现 **UniXNU 菜单**（不再是停在 tzapps/PIL 那几行）。
 

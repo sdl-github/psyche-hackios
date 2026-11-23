@@ -17,7 +17,14 @@ root=$(CDPATH= cd -- "$device/.." && pwd)
 
 unixnu=${UNIXNU_DIR:-$root/UniXNU}
 uefi=${UEFI_DIR:-$root/uefi-min}
-fd=${FD:-$root/fd/SILICIUM_UEFI.fd}
+built_fd=$root/uefi-psyche/Build/psychePkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+# Prefer the volume scripts/make-firmware.py just built; fall back to the
+# prebuilt one shipped in the workspace.
+if [ -f "$built_fd" ]; then
+    fd=${FD:-$built_fd}
+else
+    fd=${FD:-$root/fd/SILICIUM_UEFI.fd}
+fi
 soc_dts=${SOC_DTS:-$root/UniXNU-sm8250-common/dts}
 source_dts=$device/dts/psyche.dtsi
 

@@ -941,3 +941,32 @@ PSYCHE-UFS uic lanes failed rc=5
 - 失败时把 `IS`（0x20）与 `UECPA/UECDA`（0x38/0x3c）一起打出来，看有没有错误位
 - 试 `DME_PEER_GET`（UICCMD 0x02）与不同 GenSelector
 - 若链路确实没起来，需要先做 UIC 的 DME_LINKSTARTUP（0x16）而不是直接读属性
+
+### 12.19 UIC 对照 Linux ufshcd（线索）
+
+从 Linux `drivers/ufs/core/ufshcd.c` 确认了权威实现：
+
+```c
+/* ufshcd_dispatch_uic_cmd */
+writel(arg1, REG_UIC_COMMAND_ARG_1);   // = attr_sel = (gen_selector << 16) | attr
+writel(arg2, REG_UIC_COMMAND_ARG_2);
+writel(arg3, REG_UIC_COMMAND_ARG_3);
+writel(command & COMMAND_OPCODE_MASK, REG_UIC_COMMAND);   // 0x01 = DME_GET
+
+/* ISR */
+if (intr_status & UIC_COMMAND_COMPL) {
+        cmd->argument2 |= readl(ARG_2) & MASK_UIC_COMMAND_RESULT;   // 结果码在 [7:0]
+        cmd->argument3  = readl(ARG_3);                            // 值在 ARG3
+}
+```
+
+和我们实测一致：偏移 `0x90/0x94/0x98/0x9c`、完成位 `IS(0x20)` bit10（0x400）、值在 ARG3、
+结果码在 ARG2[7:0]。所以**参数编码 `arg1 = attr` 是对的**（第一条 `rc=0` 证明它被接受）。
+
+剩下的疑点（下一轮直接查这两条）：
+
+1. `HCS(0x30)` 我们读到 `0x10F`，其中 **bit8 已置位**。UFSHCI 里 HCS bit8 是 UCCS
+   （UIC Command Completion Status）的镜像——固件可能留了一条未确认的 UIC 命令，
+   写 `IS` 的 W1C 清不掉它才是后面命令全 `rc=5` 的原因
+2. 我们只在完成后读了 ARG2/ARG3。下一步在失败路径把 **ARG1/ARG2/ARG3 与 IS/HCS/UECPA/UECDA**
+   全打出来，并试「轮询 HCS bit8 清零」而不是只清 IS

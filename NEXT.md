@@ -636,3 +636,34 @@ pages=0x...e9c4 free=0x...e8c4
 - 先做一个**最小组件集**的内核（只留 ArmDTPlatform + ArmCpu）验证是否是数量问题
 - 若确认，再逐项加回，找出越界的那一项
 - 也可以看 `kalloc.c:1717-1730` 的统计口径，确认是哪一类签名超限
+
+### 12.7 kalloc 预算与 IOKit 崩溃（需要 IPSW）
+
+诊断补丁把数字逼了出来（`printf` 在内核早期不可用，改用 `panic`）：
+
+```
+kalloc-type: class 2 size 48 sig 16 type 17
+```
+
+48 字节类需要 16 个签名 zone + 17 个类型 zone，合计 33，比上限 32 多 1 个。
+板级补丁 `kalloc-zone-budget-64.patch` 把该类上限放到 64 后，这个断言不再触发。
+
+越过 kalloc 后，内核跑到 IOKit 初始化并崩溃：
+
+```
+Kernel data abort, pc 0xfffffff00788583c, far 0xfffffff006ae52e0
+pc: OSMetaClass::postModLoad()+0x288
+链: kernel_bootstrap_thread → PE_init_iokit → InitIOKit → OSlibkernInit → OSMetaClass::postModLoad
+```
+
+`postModLoad` 在遍历 prelink 的 kext 元数据，而这次内核是用 `--skip-prelink` 编的
+（没有 kernelcache，也就没有 prelink 信息），所以那一块数据不存在。
+
+**结论：下一阶段必须有 Apple IPSW 的 kernelcache**，然后：
+
+```sh
+./unixnu build kernel -D ../UniXNU-psyche            # 不加 --skip-prelink
+```
+
+`scripts/make-kernel.sh` 里现在写死了 `--skip-prelink`，到时候要加一个开关。
+之前编译需要 IPSW 里的 kernelcache、trust cache 和 Data seed，这条正式成为阻塞项。

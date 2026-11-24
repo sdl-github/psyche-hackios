@@ -729,3 +729,35 @@ Length for CPU ordinal %d '%s' property is %d should be 0x%lx
    `kernel.macho` 的 `0x1167f7f` 附近）
 2. 对照一个已跑通的端口（alioth）发布的 DT：它的 `/cpus` 里 `max-cpus`、`cpu-id`、
    `cluster-type` 的具体取值都是什么
+
+### 12.10 AppleARMCPU 的必需字段与 BRK 检查点
+
+把 prelink 后的 `kernel.macho` 里 `AppleARMCPU::_validateConfiguration()` 反完之后，
+它的检查项是明确的（`0xfffffff004986ac4` 起，错误串在 `__PRELINK_TEXT` 0x4289f3c 一带）：
+
+| 检查 | 说明 |
+| --- | --- |
+| `/cpus` 存在 | 否则 `fromPath failed to find /cpus` |
+| `/cpus/max_cpus` | **下划线**；缺省可容忍，存在时必须是 4 字节且非 0 |
+| 实际 CPU 数 ≤ max_cpus | 超过则报错 |
+| 每个 CPU 的 `cpu-id` 或 `reg` | 4 字节；`cpu-id` 优先，取不到才回退 `reg` |
+| 每个 CPU 的 `interrupts` | **必需**，12 字节；`interrupts[2] == interrupts[0] + 1` |
+| `function-ipi_dispatch` / `_other` | 与上面的 IPI 号对应（`no-aic-ipi-required` 缺失时会被 start 检查） |
+
+`devicetree.py` 现在写 `max_cpus`、每个 CPU 的 `cpu-id` 和 `interrupts = <0x40+n, n, 0x41+n>`。
+补上之后 `CPU configuration in device tree is invalid` 这条断言**不再出现**，屏幕只剩
+绿/蓝/品红三条色条（= 没有任何 panic），说明内核已经越过 AppleARMCPU 的校验，停在后面某处。
+
+为了定位停点，`scripts/patch-kernel-brk.py` 往链接好的内核里写 `brk #imm`：内核 BRK 会
+panic 成 `Break 0x%04X instruction exception from kernel`，panic 屏幕能打印，于是
+`imm` 就指出了最后一个到达的检查点。本轮检查点（`AppleARMCPU::start`，0x4986480 起）：
+
+```
+0x49866e8 brk #0xE001   _validateConfiguration 返回真
+0x4986724 brk #0xE002   分配 CPU 电源对象 + vtable+1504 调用返回 0
+0x498676c brk #0xE003   vtable+864/+1488 完成
+0x4986838 brk #0xE004   function-cpu_idle 读完
+0x49868e0 brk #0xE005   function-* 全部读完
+0x49869d4 brk #0xE006   start 末尾
+0x4986a20 brk #0xE007   start 返回 1 的路径
+```

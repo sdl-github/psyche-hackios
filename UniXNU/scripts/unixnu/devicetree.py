@@ -385,12 +385,17 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
         values = registers(entry)
         if len(values) != 1 or values[0][0] > 0xffffffff:
             raise Error(f'{entry.name}: CPU affinity must fit a u32')
+        ordinal = len(cpu_nodes)
         properties = [('reg', struct.pack('<I', values[0][0])),
                       ('state', b'running\0' if not cpu_nodes else b'waiting\0'), ('device_type', b'cpu\0'),
                       ('compatible', entry.properties['compatible']),
                       ('timebase-frequency', struct.pack('<I', cpus.scalar('timebase-frequency'))),
                       # AppleARMCPU::_validateConfiguration requires a 4-byte cpu-id per CPU.
-                      ('cpu-id', struct.pack('<I', len(cpu_nodes)))]
+                      ('cpu-id', struct.pack('<I', ordinal)),
+                      # ... and a 12-byte interrupts property per CPU whose last cell is
+                      # the first cell plus one; the values themselves are only checked
+                      # for that relation (there is no AIC on this part).
+                      ('interrupts', struct.pack('<III', 0x40 + ordinal, ordinal, 0x41 + ordinal))]
         if 'unixnu,cluster-type' in entry.properties:
             # XNU reads the cluster type as an integer character: 'E' or 'P'.
             kind = entry.strings('unixnu,cluster-type')
@@ -400,8 +405,9 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
         cpu_nodes.append(node(f'cpu{len(cpu_nodes)}', properties))
     if not cpu_nodes:
         raise Error('Hardware DTS requires an enabled boot CPU')
-    # AppleARMCPU reads /cpus/max-cpus (4 bytes) and refuses a larger CPU count.
-    children.append(node('cpus', [('max-cpus', struct.pack('<I', len(cpu_nodes)))], cpu_nodes))
+    # AppleARMCPU reads /cpus/max_cpus (4 bytes) and refuses a larger CPU count.
+    # The underscore matters: "max-cpus" is not the property it looks for.
+    children.append(node('cpus', [('max_cpus', struct.pack('<I', len(cpu_nodes)))], cpu_nodes))
     psci = next((entry for entry in root.children if entry.name == 'psci'), None)
     if len(cpu_nodes) > 1:
         if psci is None or psci.strings('method') not in (['smc'], ['hvc']):

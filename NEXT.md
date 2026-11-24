@@ -901,3 +901,18 @@ GCC 侧 `ufs_axi` 分支已使能、PHY GDSCR 已供电。
 
 坑：映射 GCC 必须从 `0x177000` 起（UFS 分支在 `+0x77000`）；第一次按 `0x100000`
 映射只拿到 4 KiB，读 `+0x77004` 立刻 data abort。
+
+### 12.17 UIC DME_GET 还没读对
+
+在 12.16 的探针上加 UIC DME_GET（每行一个属性，避免曲面屏裁掉行尾）：
+
+- `HCS=0x10F`（UCRDY=1）时发命令，**第一条命令完成、结果码 0、值 0**，之后四条 `failed`
+- 参照 sheng 的记录，正确值应是 `PA_TxGear/RxGear=5`、`PA_PWRMode=0x11`、lanes=2
+- 寄存器偏移取自 `NativeUfs::native_ufs_dme_get()`：`UICCMD 0x90`、`UCMDARG1..3 0x94/0x98/0x9c`、
+  完成位在 `IS(0x20)` bit10、结果码在 `UCMDARG2[7:0]`
+- 参数编码试过两种：`attribute<<16`（驱动里那个从未被调用的 helper 的写法）和
+  `attribute`（Linux `ufs_get_dme_attr_sel` 是 `(selector<<16)|attr`）。前者全 0 且后续命令也能完成，
+  后者第一条 0、后面全 failed——说明 UIC 命令的**完成/清除时序**还没理顺
+  （Linux 是发命令前等 `UCMDARG2` 完成位清零、发命令后轮询 `IS` 的 UIC 完成位，再清一次）
+
+`VER=0x00000300`（UFSHCI 3.0），`CAP=0x159F7031F`，`HCE=1`，`UTRLBA=0x9a414000` 不变。

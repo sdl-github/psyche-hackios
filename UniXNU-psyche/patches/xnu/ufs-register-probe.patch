@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,44 @@
+@@ -563,6 +563,98 @@
  }
  #endif
  
@@ -12,9 +12,57 @@
 + * The root volume lives on UFS. The pinned NativeUfs component cannot be
 + * linked on this UniXNU snapshot (its IOBlockStorageDevice bindings need the
 + * macOS storage-ABI tooling), so this is the first hardware step of the
-+ * storage milestone: prove that the GCC and host registers are reachable and
-+ * record the state carried over from the firmware.
++ * storage milestone: prove that the GCC and host registers are reachable,
++ * record the state carried over from the firmware, and submit UIC DME_GET
++ * commands to show the command path answers.
++ *
++ * Register layout as in NativeUfs::native_ufs_dme_get(): UICCMD 0x90,
++ * UCMDARG1..3 0x94/0x98/0x9c, completion in IS (0x20) bit 10, result code in
++ * UCMDARG2[7:0] and the value in UCMDARG3.
 + */
++static int
++psyche_ufs_dme_get(vm_offset_t hc, uint32_t attribute, uint32_t *value)
++{
++	volatile uint32_t *regs = (volatile uint32_t *)hc;
++	int spins;
++
++	regs[0x20 / 4] = 1U << 10;              /* clear a stale UIC completion */
++	regs[0x94 / 4] = attribute;              /* UCMDARG1: attribute, selector 0 */
++	regs[0x98 / 4] = 0;                     /* UCMDARG2 */
++	regs[0x9c / 4] = 0;                     /* UCMDARG3 */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	regs[0x90 / 4] = 0x01;                  /* UICCMD: DME_GET */
++	for (spins = 0; spins < 100000; spins++) {
++		if (regs[0x20 / 4] & (1U << 10)) {
++			break;
++		}
++	}
++	if (!(regs[0x20 / 4] & (1U << 10))) {
++		return -1;
++	}
++	if (regs[0x98 / 4] & 0xff) {            /* result code */
++		regs[0x20 / 4] = 1U << 10;
++		return -1;
++	}
++	*value = regs[0x9c / 4];
++	regs[0x20 / 4] = 1U << 10;
++	return 0;
++}
++
++/* One attribute per line: the panel clips the right edge of long lines. */
++static void
++psyche_ufs_show_attr(vm_offset_t hc, const char *name, uint32_t attribute)
++{
++	uint32_t value = 0;
++	int ok = psyche_ufs_dme_get(hc, attribute, &value);
++
++	if (ok == 0) {
++		printf("PSYCHE-UFS uic %s=%u\n", name, value);
++	} else {
++		printf("PSYCHE-UFS uic %s failed\n", name);
++	}
++}
++
 +static void
 +psyche_ufs_probe(void)
 +{
@@ -40,12 +88,18 @@
 +	    *(volatile uint32_t *)(gcc + 0x04),
 +	    *(volatile uint32_t *)(gcc + 0x18),
 +	    *(volatile uint32_t *)(gcc + 0xe4));
++
++	psyche_ufs_show_attr(hc, "txgear", 0x158);
++	psyche_ufs_show_attr(hc, "rxgear", 0x15a);
++	psyche_ufs_show_attr(hc, "hsser", 0x15e);
++	psyche_ufs_show_attr(hc, "pwrmode", 0x15f);
++	psyche_ufs_show_attr(hc, "lanes", 0x156);
 +}
 +
  void
  bsd_init(void)
  {
-@@ -579,6 +617,9 @@
+@@ -579,6 +671,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif

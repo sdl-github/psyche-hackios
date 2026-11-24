@@ -564,3 +564,31 @@ PE_init_printf(boolean_t vm_initialized) {
 1. 不带 `-v` 启动一次（`kernel_args = []`），看 `vcattach` 是否走不同分支
 2. 用探针在 `vcattach` 内部再二分（需要它的符号；内核里有 `_vcattach`）
 3. 直接跳过 `vcattach`（补丁改成 `PE_init_printf` 立即返回），先让内核继续跑，用探针看后续阶段
+
+### 12.4 挂起点：`_ml_io_map_wcomb`（framebuffer 映射）
+
+补丁 `skip-vcattach.patch` 生效后（源码里 `vcattach()` 已注释），挂起没有移动，说明
+`PE_init_printf` 不是原因；继续向内二分：
+
+| 探针 | 结果 | 结论 |
+| --- | --- | --- |
+| `reset-before _PE_create_console` | 立即重启 | 进入了该函数 |
+| `reset-before _printf`（in `_PE_create_console`） | 不复位 | 没到 `_printf` |
+
+`PE_create_console` 内部顺序是：
+
+```
+_ml_io_map_wcomb(framebuffer, size)   ← 停在这里
+_printf(...)
+___bzero(...)
+```
+
+所以内核**在把 DarwinBoot 交给它的 framebuffer 映射成写合并内存时挂住**。
+
+下一步建议（按成本）：
+
+1. 抓下屏幕上的 `DARWINBOOT:` 行，核对 framebuffer base/width/height/stride 是否合理
+   （DarwinBoot 会打印这些；之前只记了 EL/SCTLR/ID 寄存器那几行）
+2. 对照 ADT/DT 里 `video` 相关的值，确认物理范围在内存表里是可访问的
+3. 临时让 DarwinBoot 不传 framebuffer（`PE_state.video = NULL`），跳过这次映射，
+   看内核能否继续——代价是暂时没有屏幕输出

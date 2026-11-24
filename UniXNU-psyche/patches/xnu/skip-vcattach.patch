@@ -1,0 +1,14 @@
+--- a/pexpert/gen/pe_gen.c
++++ b/pexpert/gen/pe_gen.c
+@@ -142,6 +142,10 @@ PE_init_printf(boolean_t vm_initialized)
+ 	if (!vm_initialized) {
+ 		PE_putc = console_write_char;
+ 	} else {
+-		vcattach();
++		/*
++		 * psyche bring-up: vcattach() hangs on this board before the platform
++		 * expert runs, so keep the virtual console off until it is understood.
++		 */
++		/* vcattach(); */
+ 	}
+ }

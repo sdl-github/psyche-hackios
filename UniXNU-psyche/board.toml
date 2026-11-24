@@ -51,7 +51,7 @@ volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition
 loader = "firmware"
 title = "UniXNU"
-kernel_args = ["-v"]
+kernel_args = []
 
 [package]
 unixnu = "../UniXNU"

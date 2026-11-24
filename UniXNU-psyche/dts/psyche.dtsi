@@ -141,3 +141,19 @@
  * documentation until the firmware port exists.
  */
 
+
+/*
+ * UFS: the transport the root volume lives on. The XNU driver (NativeUfs)
+ * matches IOPlatformDevice nodes by the string "qcom,qcom,sm8550-ufshc" and
+ * takes its clock and PHY constants from its own tables, so the node only has
+ * to reach the ADT with the right compatible and register windows. The
+ * interrupts property is dropped on purpose: this ADT has no interrupt
+ * controller node, and IODTMapInterruptsSharing walks up to the root looking
+ * for one, which stops the boot.
+ */
+&ufs_mem_hc {
+    status = "okay";
+    compatible = "qcom,qcom,sm8550-ufshc", "qcom,kona-ufshc", "qcom,ufshc", "jedec,ufs-2.0";
+    unixnu,adt-name = "ufsmemhc";
+    /delete-property/ interrupts;
+};

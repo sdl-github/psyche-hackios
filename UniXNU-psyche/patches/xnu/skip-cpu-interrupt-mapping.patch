@@ -1,0 +1,21 @@
+diff --git a/iokit/Kernel/IODeviceTreeSupport.cpp b/iokit/Kernel/IODeviceTreeSupport.cpp
+index ee5edb3..3edb61f 100644
+--- a/iokit/Kernel/IODeviceTreeSupport.cpp
++++ b/iokit/Kernel/IODeviceTreeSupport.cpp
+@@ -804,6 +804,16 @@ IODTMapInterruptsSharing( IORegistryEntry * regEntry, OSDictionary * allInts )
+ 	UInt32              skip = 1;
+ 	bool                ok, nw;
+ 
++	/* A CPU node's interrupts on this port are AppleARMCPU's IPI numbers, not
++	 * specifiers for a controller in this tree: mapping them walks up to the
++	 * root, finds none, and the boot never reaches the CPU service. Leave them
++	 * out of the mapping. */
++	OSData * cpuType = OSDynamicCast( OSData, regEntry->getProperty( "device_type" ));
++	if (cpuType && (cpuType->getLength() == 4)
++	    && !memcmp( cpuType->getBytesNoCopy(), "cpu", 4 )) {
++		return true;
++	}
++
+ 	nw = (NULL == (local = OSDynamicCast( OSData,
+ 	    regEntry->getProperty( gIODTAAPLInterruptsKey))));
+ 	if (nw && (NULL == (local = OSDynamicCast( OSData,

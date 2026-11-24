@@ -395,7 +395,12 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
                       # ... and a 12-byte interrupts property per CPU whose last cell is
                       # the first cell plus one; the values themselves are only checked
                       # for that relation (there is no AIC on this part).
-                      ('interrupts', struct.pack('<III', 0x40 + ordinal, ordinal, 0x41 + ordinal))]
+                      ('interrupts', struct.pack('<III', 0x40 + ordinal, ordinal, 0x41 + ordinal)),
+                      # AppleARMCPU also wants a 12-byte dispatch binding per CPU whose
+                      # trailing u32 matches the matching cell of "interrupts". Nothing
+                      # sends IPIs yet, so the bound function stays null.
+                      ('function-ipi_dispatch', struct.pack('<QI', 0, 0x40 + ordinal)),
+                      ('function-ipi_dispatch_other', struct.pack('<QI', 0, 0x41 + ordinal))]
         if 'unixnu,cluster-type' in entry.properties:
             # XNU reads the cluster type as an integer character: 'E' or 'P'.
             kind = entry.strings('unixnu,cluster-type')

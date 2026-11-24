@@ -457,3 +457,46 @@ ramdisk。** 我们最初把 payload 放进 `boot.img`，驱动读到的内存�
    需要内核侧的 writer 补丁和一块预留日志区域
 
 两条都比前面的调试成本高，建议先把当前状态定下来，选一条再推进。
+
+---
+
+## 13. 持久化内核日志（方案）
+
+目标：内核把日志写进 UFS 预留区，下次启动后从一个 reader 环境取出来解码。
+这是 sheng 的做法（`BootLog.c` + NativeUfs 的 log window + `read-sheng-log.py`）。
+
+### 依赖顺序（重要）
+
+| 环节 | 现状 |
+| --- | --- |
+| 内核跑到 `NativeUfs` 初始化 | ❌ 当前卡在 MMU 之后的早期启动 |
+| 预留区（userdata 末尾 32 MiB） | ❌ 未定义 |
+| writer（`package/BootLog.c`） | ❌ 未移植 |
+| reader（能 adb 的 recovery 或 Linux reader） | ❌ 无（A 槽 Android 起不来） |
+
+所以**这项工作的收益从“内核能驱动 UFS 之后”才开始**；当前的挂起它抓不到。
+
+### 实施步骤（按依赖排序）
+
+1. **先解决当前挂起**：扩展 entry probe 的二分（`--reset-after SYMBOL --in FUNCTION`）。
+   现状：探针的 `kernel_symbols()` 返回的地址与这个内核的段布局不匹配
+   （`... is not in a file-backed segment of this kernel`），需要先修
+   `scripts/patch-xnu-entry-probe.py` 的段映射，或改用 objdump 手工定位调用点。
+2. **预留区**：`userdata` 末尾 32 MiB。写进
+   - DTS `reserved-memory`（供内核识别）
+   - `UniXNU-psyche/firmware/MemoryMapLib.c`（固件不把它当普通内存）
+   - `board.toml` 记录 offset/size，供 writer 与 reader 共用同一份边界
+3. **writer**：移植 sheng 的 `package/BootLog.c`，先只写消息缓冲 + 轮次头，
+   板级探针（wireless/touch/audio 之类）用 weak stand-in 顶掉（参考 asteroids 的
+   `BootLogStandins.c`）。打开 `CONFIG_XNU_NATIVE_UFS` 前先按 storage 区的要求资格验证。
+4. **reader**：两条路
+   - 极简 Linux reader 镜像（UFS + USB CDC ACM），刷 `boot_b` 启动后把预留区
+     `dd` 出来（Linux 侧 UFS 驱动是现成的，不依赖 XNU）
+   - 或做一个能 adb 的 recovery
+5. **解码**：把 sheng 的 `scripts/read-sheng-log.py` 适配到本板的 header，
+   先落地 `--decode`，再加自动取回。
+
+### 建议
+
+第 1 步必须先行——否则即使 writer 就位，也看不到挂起之前发生了什么。
+第 3/4 步可以并行准备（Linux reader 不依赖 XNU 的存储栈）。

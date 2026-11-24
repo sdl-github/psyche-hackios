@@ -399,3 +399,44 @@ UNIXNURAMDISK: initrd block device 0xa9ffe000 size 0x6000BE Success
 
 macOS 本机还要装：`dtc`（`make NO_YAML=1 NO_PYTHON=1 dtc`）、`llvm-objcopy`
 （LLVM 15）、`python3.12`（`tomllib`）。
+
+---
+
+## 12. 2026-11-24：payload 经 vendor_boot 交付，内核跑过 MMU 前的入口
+
+### 结论
+
+菜单里出现 `xnu`，选中后 **DarwinBoot 退出 boot services** 并画绿条，entry probe 补上
+**蓝条（MMU 关时的内核入口）** 和 **品红条（MMU 开启前）**，然后停住，没有 panic 文字。
+
+### 这台 ABL 的 payload 交付方式
+
+**它把 vendor_boot 的 ramdisk 作为 `/chosen/initrd` 交给固件，从不传 boot 镜像自己的
+ramdisk。** 我们最初把 payload 放进 `boot.img`，驱动读到的内存开头是 `1f8b0800`（gzip），
+不是 FAT。
+
+正确做法（已验证）：
+
+1. 从 OTA 包里取原厂 `vendor_boot.img`（`miui_PSYCHEGlobal_OS1.0.9.0.TLDMIXM.zip` 的
+   `payload.bin`，用 `payload_dumper --images vendor_boot,boot,vbmeta,dtbo` 解出）
+2. 原厂是 **header v3**（ramdisk 2238 字节、DTB 1613832 字节、很长的 vendor cmdline）；
+   `unixnu vendor_boot` 只支持 v4，所以用 `mkbootimg` 按 v3 重建：
+   `--vendor_ramdisk <payload.img> --dtb <原厂 DTB> --vendor_cmdline "<原厂 cmdline>"`，
+   地址沿用 `kernel 0x8000 / ramdisk 0x1000000 / tags 0x100 / dtb 0x1f00000`
+3. 用 `avbtool add_hash_footer --partition_size 0x6000000 --algorithm NONE` 补 footer，
+   否则 ABL 不接受该槽（v4 重建就是在这里被拒的）
+4. payload 缩到 **64 MiB**（`board.toml [payload] size_mib`），96 MiB 会超出 vendor_boot 分区
+5. `fastboot flash vendor_boot_b` + `fastboot flash boot_b` + `set_active b`
+
+### 两个被记下来的坑
+
+- `mcopy -m` 会在 staging 的 mtime 是 FAT 纪元（1980-01-01）时**静默跳过子目录里的大文件**，
+  导致 payload 卷里只有 `unixnu.toml`、没有 `kernel.macho`，`xnu` 条目因路径不存在被丢弃。
+- 平台 `PcdDebugPrintErrorLevel` 是 `0x80000000`（只有 ERROR），`DEBUG_INFO` 全被过滤；
+  `UniXNULog` 现在同时写 ConOut，日志才可见。
+
+### 下一步
+
+用 `[payload] entry_probe_reset_delay = 6` 判定 MMU 是否真的开启（延迟后主动复位，
+重启说明过了 MMU）；然后是早期内核启动检查点（平台专家、ADT、CPU/中断）。
+再往后需要 trust cache 和 Data seed 才能谈到 userland。

@@ -44,8 +44,8 @@ ENABLE_SECUREBOOT = "0"
 
 [payload]
 # Entry probe: blue/magenta handoff bars and the panic screen. The bisection
-# keys (entry_probe_reset_after/_in/_occurrence) are switched on one at a time
-# when locating the stall; see NEXT.md section 12.
+# keys (entry_probe_reset_after/_in/_occurrence/_before) are switched on one at
+# a time when locating the stall; see NEXT.md section 12.
 panic_screen = true
 volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition

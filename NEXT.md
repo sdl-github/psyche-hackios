@@ -530,3 +530,37 @@ _patch_low_glo → _PE_consistent_debug_inherit → _serial_init
 - `panic_screen` 与复位探针共用同一段 padding，二者只能开一个
 
 下一步建议：从 `_serial_init`（reset-before）继续二分，它是最可疑的一步——这台机器没有引出 UART。
+
+### 12.3 挂起点：`PE_init_printf` → `vcattach`
+
+继续二分（`--reset-before` 是**立即**复位，命中即重启，无延迟）：
+
+| 探针 | 结果 | 结论 |
+| --- | --- | --- |
+| `reset-before _serial_init` | 立即重启 | 到达 |
+| `reset-before _kernel_startup_initialize_upto` | 立即重启 | 到达 |
+| `reset-before _PE_create_console` | 立即重启 | 到达 |
+| `reset-before _cpu_machine_idle_init` | 不复位 | **没到达** |
+
+`_PE_create_console` 与 `_cpu_machine_idle_init` 之间只有一条调用：**`_PE_init_printf`**。
+源码里它只做一件事：
+
+```c
+PE_init_printf(boolean_t vm_initialized) {
+    if (!vm_initialized) PE_putc = console_write_char;
+    else                 vcattach();     // 虚拟控制台初始化
+}
+```
+
+所以挂起在 **`vcattach()`**——内核在早期建立控制台（串口或 framebuffer）时卡住。
+
+已排除的两个假设：
+
+- 内核参数 `serial=3` 去掉后现象不变
+- vendor cmdline 里的 `console=ttyMSM0` 去掉后现象不变（内核命令行其实只来自 payload 的 `args`）
+
+下一步可选（按成本排序）：
+
+1. 不带 `-v` 启动一次（`kernel_args = []`），看 `vcattach` 是否走不同分支
+2. 用探针在 `vcattach` 内部再二分（需要它的符号；内核里有 `_vcattach`）
+3. 直接跳过 `vcattach`（补丁改成 `PE_init_printf` 立即返回），先让内核继续跑，用探针看后续阶段

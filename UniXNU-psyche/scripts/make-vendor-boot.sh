@@ -16,6 +16,7 @@
 # Inputs
 #   STOCK  stock vendor_boot image (default ../.cache/ota/vendor_boot.img)
 #   PAYLOAD   payload image (default ../UniXNU/out/*/*/*/payload/payload.img)
+#   CMDLINE  vendor command line override (default: the stock one)
 #   OUT      output file (default ../UniXNU/out/vendor_boot.img)
 set -eu
 
@@ -67,7 +68,7 @@ python3 "$mkbootimg" \
     --header_version 3 --pagesize 4096 \
     --base 0 --kernel_offset 0x8000 --ramdisk_offset 0x1000000 \
     --tags_offset 0x100 --dtb_offset 0x1f00000 \
-    --vendor_cmdline "$(cat "$work/cmdline")"
+    --vendor_cmdline "${CMDLINE:-$(cat "$work/cmdline")}"
 
 python3 "$avbtool" add_hash_footer \
     --image "$work/vendor_boot.img" \

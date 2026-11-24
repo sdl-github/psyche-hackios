@@ -146,20 +146,9 @@ def make_package(uefi, unixnu, payload):
     # table overlaps PIL Reserved by 2 MiB.
     shutil.copyfile(board_map, target / "Library/MemoryMapLib/MemoryMapLib.c")
 
-    # The payload ramdisk must be published before the disk stack binds and
-    # before UniXNU scans for a configuration volume.
-    apriori = target / "Include/APRIORI.inc"
-
-    def add_ramdisk_first(text):
-        marker = "MdeModulePkg/Universal/Disk/DiskIoDxe/DiskIoDxe.inf"
-        for line in text.splitlines():
-            if marker in line:
-                return text.replace(
-                    line,
-                    "  # Publish the payload ramdisk before DiskIo/Fat bind and before the app scans\n"
-                    "  INF UniXNUPkg/Driver/UniXNURamDiskDxe/UniXNURamDiskDxe.inf\n" + line, 1)
-        fail("APRIORI.inc has no DiskIoDxe entry to anchor the ramdisk module")
-    edit(apriori, add_ramdisk_first)
+    # The ramdisk driver runs in normal DXE order, after the disk stack, so its
+    # ConnectController call finds FatDxe already loaded. Listing it in APRIORI
+    # dispatched it before Fat existed and nothing bound the volume later.
 
     def platform(text):
         return re.sub(r"PLATFORM_GUID(\s*)=(\s*)[0-9A-Fa-f-]{36}",
@@ -211,7 +200,6 @@ def make_package(uefi, unixnu, payload):
         return text
 
     edit(target / "psyche.dsc", dsc_components)
-
     def dxe(text):
         return text.replace(
             "  INF Binaries/alioth/QcomPkg/Drivers/LimitsDxe/LimitsDxe.inf\n",

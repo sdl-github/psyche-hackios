@@ -55,11 +55,23 @@ esac
 cpus=$(dtc -I dtb -O dts "$dtb" | grep -cE '^\s+cpu@[0-9a-f]+ \{' || true)
 [ "$cpus" -eq 8 ] || { echo "bootimg: expected 8 cpus, found $cpus" >&2; exit 1; }
 
-# A built payload rides in the ramdisk; without one the image boots firmware only.
+# A header v3 image places the ramdisk at 0x81000000 from the DRAM base. The
+# firmware finds the payload through /chosen, and BootShim hands this DTB over
+# in x0; without it the ramdisk driver has nothing to publish.
 payload=""
 for candidate in "$root"/UniXNU/out/*/*/*/payload/payload.img; do
     [ -f "$candidate" ] && payload=$candidate
 done
+if [ -n "$payload" ]; then
+    initrd_bytes=$(stat -c %s "$payload")
+    initrd_end=$(printf '0x%x' $((0x81000000 + initrd_bytes)))
+    fdtput -c "$dtb" /chosen
+    fdtput -t i "$dtb" /chosen linux,initrd-start 0x81000000
+    fdtput -t i "$dtb" /chosen linux,initrd-end "$initrd_end"
+    echo "bootimg: /chosen initrd 0x81000000-$initrd_end ($((initrd_bytes >> 20)) MiB)"
+fi
+
+# A built payload rides in the ramdisk; without one the image boots firmware only.
 if [ -n "$payload" ]; then
     echo "bootimg: ramdisk $payload"
     ramdisk_arg="--ramdisk $payload"

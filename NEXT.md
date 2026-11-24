@@ -610,3 +610,29 @@ ___bzero(...)
 探针在 `_cpu_machine_idle_init` 之前立刻复位 —— 越过 `PE_create_console` 了。
 
 以后所有内核构建都必须走 `scripts/make-kernel.sh`，否则会退回树莓派地址。
+
+### 12.6 内核控制台通了，进入 kalloc 断言
+
+撤掉 `skip-vcattach.patch`（它是基于误判加的：真正的挂起在 `vcattach` 之前），
+改用 `scripts/make-kernel.sh`（`XNU_DT_PANIC_REGION=1`）重编内核后：
+
+- 三色条之后**出现了内核输出**，说明 `vcattach()`/控制台本身是好的
+- 内核停在：
+
+```
+kalloc.c:1779 Assertion failed: n_zones_sig + n_zones_type + 1 <= 32
+pages=0x...e9c4 free=0x...e8c4
+```
+
+含义：`kalloc_type` 的每个 size class 最多 32 个 zone，本内核的类型/签名数量超了。
+候选原因（按可能性）：
+
+1. `--skip-prelink` 的纯源码内核 + 我们选的全部组件（ArmCpu / ArmDTPlatform /
+   SoftwareAES / corecrypto / libpthread / mockfs）类型数偏多
+2. 4K 基线补丁与这版 XNU 的 kalloc 预算不匹配
+
+下一步建议：
+
+- 先做一个**最小组件集**的内核（只留 ArmDTPlatform + ArmCpu）验证是否是数量问题
+- 若确认，再逐项加回，找出越界的那一项
+- 也可以看 `kalloc.c:1717-1730` 的统计口径，确认是哪一类签名超限

@@ -3,3 +3,4 @@ smp-eight-cpus.patch
 smp-two-clusters.patch
 kalloc-zone-budget-64.patch
 skip-cpu-interrupt-mapping.patch
+panel-kernel-log.patch

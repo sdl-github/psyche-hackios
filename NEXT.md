@@ -761,3 +761,21 @@ panic 成 `Break 0x%04X instruction exception from kernel`，panic 屏幕能打�
 0x49869d4 brk #0xE006   start 末尾
 0x4986a20 brk #0xE007   start 返回 1 的路径
 ```
+
+### 12.11 面板内核日志
+
+这个口子上没有串口，显示驱动也还没起来，内核的 `printf` 输出原本等于丢弃——只能看到
+panic 屏幕画出来的那一屏，所以 AppleARMCPU 的 `***` 诊断行一直看不到。
+
+板级补丁 `patches/xnu/panel-kernel-log.patch` 在 `osfmk/console/serial_console.c` 里加了一个
+帧缓冲字符终端：用 `vinfo`（`PE_init_platform` 从 `/chosen` 的视频信息填好，`v_baseaddr`
+是加载器交接的帧缓冲内核映射）、`Font.h` 的 96 个 5x12 字形，SCALE=2，写满自动上滚。
+
+两个关键点：
+
+- `printf` 走的是 `console_printbuf_putc` → `console_write(str, len)`（行缓冲），**不经过**
+  `console_write_char`；钩子必须挂在 `console_write` 入口，而且在 `disableConsoleOutput`
+  判断之前（图形启动时控制台输出被这个标志关掉）。
+- `at s1e1r` 的可读性检查和 panic 屏幕里给字符串用的是同一套，它还要求
+  `(par >> 60) != 0`，也就是拒绝 device 内存——帧缓冲正好是 device/WC 映射，会被这个条件
+  挡掉。这里只判断 `!(par & 1)`（成功翻译即可）。

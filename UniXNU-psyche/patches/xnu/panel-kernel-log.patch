@@ -1,0 +1,166 @@
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index e6d38d3..ce45b5e 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -520,9 +520,161 @@ console_resume()
+  * @param str The string of characters to print.
+  * @param size The number of characters in `str` to print.
+  */
++
++#if defined(__arm64__)
++/*
++ * Draw the kernel log on the panel.
++ *
++ * This device has no serial console and no display driver yet, so printf
++ * output went nowhere: a bring-up run could only report what a panic drew.
++ * PE_init_platform fills vinfo from the video information in /chosen; its
++ * v_baseaddr is the kernel mapping of the frame buffer the loader handed
++ * over, so characters can be painted straight into it.
++ */
++extern struct vc_info vinfo;
++
++static int fb_log_x;
++static int fb_log_y;
++static int fb_log_on;
++
++#define FB_SCALE 2
++#define FB_CELL  (6 * FB_SCALE)
++#define FB_LINE  (14 * FB_SCALE)
++
++static const uint64_t fb_font[96] = {
++    0x0000000000000000ULL, 0x0842108000020084ULL, 0x0005294000000000ULL, 0x15F528000000295FULL,
++    0x1C52F88000023E94ULL, 0x088556400004D542ULL, 0x04528800000B2725ULL, 0x0002108000000000ULL,
++    0x0421108800821042ULL, 0x1084108200221108ULL, 0x0957548000000000ULL, 0x3E42000000000084ULL,
++    0x0000000000223000ULL, 0x3E00000000000000ULL, 0x0000000000471000ULL, 0x0884420000008442ULL,
++    0x2318A88000022A31ULL, 0x08429880000F9084ULL, 0x1108C5C0000F8444ULL, 0x1C4443E000074610ULL,
++    0x14A62100000423E9ULL, 0x26D087E000074610ULL, 0x1E10C5C000074631ULL, 0x088443E000010844ULL,
++    0x1D18C5C000074631ULL, 0x3D18C5C000074610ULL, 0x08E2000000471000ULL, 0x08E2000000223000ULL,
++    0x0222220000082082ULL, 0x01F00000000003E0ULL, 0x2082082000008888ULL, 0x1108C5C000020084ULL,
++    0x2B98C5C0000F05B5ULL, 0x2318A8800008C63FULL, 0x1D2949E00007CA52ULL, 0x0210C5C000074421ULL,
++    0x252949E00007CA52ULL, 0x1E1087E0000F8421ULL, 0x1E1087E000008421ULL, 0x0210C5C000074639ULL,
++    0x3F18C6200008C631ULL, 0x084211C000071084ULL, 0x1084238000032508ULL, 0x0654C6200008C525ULL,
++    0x02108420000F8421ULL, 0x2B5DC6200008C631ULL, 0x2B59CE200008C739ULL, 0x2318C5C000074631ULL,
++    0x1F18C5E000008421ULL, 0x2318C5C001075631ULL, 0x1F18C5E00008C525ULL, 0x1C10C5C000074610ULL,
++    0x084213E000021084ULL, 0x2318C62000074631ULL, 0x1518C6200002114AULL, 0x2B18C620000556B5ULL,
++    0x08A546200008C54AULL, 0x08A5462000021084ULL, 0x088443E0000F8442ULL, 0x0421084E00E10842ULL,
++    0x0821042000084108ULL, 0x1084210E00E42108ULL, 0x0008A88000000000ULL, 0x0000000001F00000ULL,
++    0x0000010400000000ULL, 0x20E00000000B663EULL, 0x22F084200007C631ULL, 0x22E0000000074421ULL,
++    0x23E84200000F4631ULL, 0x22E000000007443FULL, 0x1E21498000010842ULL, 0x22E000001D187A31ULL,
++    0x26D084200008C631ULL, 0x0860100000071084ULL, 0x10C020000C94A108ULL, 0x0A9084200008A4A3ULL,
++    0x084210C000071084ULL, 0x2AB000000008D6B5ULL, 0x26D000000008C631ULL, 0x22E0000000074631ULL,
++    0x22F000000210BE31ULL, 0x23E0000021087A31ULL, 0x26D0000000008421ULL, 0x22E0000000074506ULL,
++    0x04F1080000064842ULL, 0x23100000000B6631ULL, 0x2310000000022951ULL, 0x23100000000556B5ULL,
++    0x151000000008A884ULL, 0x231000001D185B31ULL, 0x11F00000000F8444ULL, 0x0642109801821084ULL,
++    0x0842108000021084ULL, 0x3042108300321084ULL, 0x0004D64000000000ULL, 0x0000000000000000ULL,
++};
++
++/* Translation query only: no table edits and no exception handling. */
++static int
++fb_log_mapped(uintptr_t address)
++{
++	uint64_t par;
++
++	__asm__ volatile ("at s1e1r, %1; isb; mrs %0, par_el1"
++	    : "=r" (par) : "r" (address) : "memory");
++	return !(par & 1);
++}
++
++static void
++fb_log_scroll(volatile uint32_t *base, uint32_t height, uint32_t rowbytes)
++{
++	uint8_t *p = (uint8_t *)base;
++	uint32_t move = (height - FB_LINE) * rowbytes;
++
++	memmove(p, p + (uint64_t)FB_LINE * rowbytes, move);
++	memset(p + move, 0, (uint64_t)FB_LINE * rowbytes);
++	fb_log_y -= FB_LINE;
++}
++
++static void
++fb_log_putc(char ch)
++{
++	volatile uint32_t *base;
++	uint32_t width, height, rowbytes, row, col, bits;
++	uint64_t glyph;
++
++	if (!vinfo.v_baseaddr || vinfo.v_depth != 32 || !vinfo.v_rowbytes) {
++		return;
++	}
++	if (!fb_log_on) {
++		if (!fb_log_mapped((uintptr_t)vinfo.v_baseaddr)) {
++			return;
++		}
++		fb_log_on = 1;
++	}
++	base = (volatile uint32_t *)vinfo.v_baseaddr;
++	width = vinfo.v_width;
++	height = vinfo.v_height;
++	rowbytes = vinfo.v_rowbytes;
++
++	if (ch == '\r') {
++		fb_log_x = 0;
++		return;
++	}
++	if (ch == '\n') {
++		fb_log_x = 0;
++		fb_log_y += FB_LINE;
++		goto wrap;
++	}
++	if (ch == '\t') {
++		fb_log_x += 4 * FB_CELL;
++		if (fb_log_x + FB_CELL > width) {
++			fb_log_x = 0;
++			fb_log_y += FB_LINE;
++		}
++		goto wrap;
++	}
++	if (ch < 32 || ch > 126) {
++		return;
++	}
++	if (fb_log_x + FB_CELL > width) {
++		fb_log_x = 0;
++		fb_log_y += FB_LINE;
++	}
++	glyph = fb_font[ch - 32];
++	for (row = 0; row < 12; row++) {
++		bits = (uint32_t)((row < 6) ? (glyph >> 32) >> (row * 5) : glyph >> ((row - 6) * 5));
++		if (!bits) {
++			continue;
++		}
++		for (col = 0; col < 5; col++) {
++			uint32_t dy, dx;
++			if (!((bits >> col) & 1)) {
++				continue;
++			}
++			for (dy = 0; dy < FB_SCALE; dy++) {
++				for (dx = 0; dx < FB_SCALE; dx++) {
++					base[(uint64_t)(fb_log_y + row * FB_SCALE + dy) * rowbytes / 4
++					    + (uint64_t)(fb_log_x + col * FB_SCALE + dx)] = 0xFFFFFFFFu;
++				}
++			}
++		}
++	}
++	fb_log_x += FB_CELL;
++
++wrap:
++	while (fb_log_y + FB_LINE > height) {
++		fb_log_scroll(base, height, rowbytes);
++	}
++}
++#endif /* __arm64__ */
++
+ void
+ console_write(char *str, int size)
+ {
++#if defined(__arm64__)
++	{
++		int fb_i;
++
++		for (fb_i = 0; fb_i < size; fb_i++) {
++			fb_log_putc(str[fb_i]);
++		}
++	}
++#endif
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}

@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,84 @@
+@@ -563,6 +563,120 @@
  }
  #endif
  
@@ -9,12 +9,22 @@
 +/*
 + * psyche: read the UFS controller the loader left behind.
 + *
-+ * UIC state diagnostic: IS (0x20) bit 10 is the UIC command completion status
-+ * and HCS (0x30) bit 8 mirrors it. Print both around the acknowledge and
-+ * around one DME_GET so the acknowledge path is visible.
++ * The loader leaves HCS.UCCS set and a UIC command completion acknowledged,
++ * and a DME_GET issued against that state completes instantly without writing
++ * the arguments back. Reset the host controller (clear HCE, re-enable, wait
++ * for UCRDY) and try the attribute again.
 + */
 +#define PSYCHE_UIC_DONE (1U << 10)
-+#define PSYCHE_HCS_UCCS (1U << 8)
++
++static void
++psyche_ufs_delay(volatile uint32_t *regs)
++{
++	int i;
++
++	for (i = 0; i < 20000; i++) {
++		(void)regs[0x30 / 4];
++	}
++}
 +
 +static void
 +psyche_ufs_one(vm_offset_t hc, const char *tag, uint32_t attribute)
@@ -53,6 +63,30 @@
 +}
 +
 +static void
++psyche_ufs_hce_reset(vm_offset_t hc)
++{
++	volatile uint32_t *regs = (volatile uint32_t *)hc;
++	uint32_t hce0 = regs[0x34 / 4];
++	int spins;
++
++	regs[0x34 / 4] = 0;                     /* clear HCE */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	psyche_ufs_delay(regs);
++	printf("PSYCHE-UFS hce off %x->%x hcs=%x\n", hce0, regs[0x34 / 4],
++	    regs[0x30 / 4]);
++
++	regs[0x34 / 4] = 1;                     /* enable again */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (spins = 0; spins < 100000; spins++) {
++		if (regs[0x30 / 4] & (1U << 2)) { /* HCS.UCRDY */
++			break;
++		}
++	}
++	printf("PSYCHE-UFS hce on hce=%x hcs=%x spins=%d\n",
++	    regs[0x34 / 4], regs[0x30 / 4], spins);
++}
++
++static void
 +psyche_ufs_probe(void)
 +{
 +	vm_offset_t hc, gcc;
@@ -78,14 +112,16 @@
 +	    *(volatile uint32_t *)(gcc + 0x18),
 +	    *(volatile uint32_t *)(gcc + 0xe4));
 +
-+	psyche_ufs_one(hc, "tx1", 0x158);
-+	psyche_ufs_one(hc, "tx2", 0x158);
++	psyche_ufs_one(hc, "pre", 0x158);
++	psyche_ufs_hce_reset(hc);
++	psyche_ufs_one(hc, "post1", 0x158);
++	psyche_ufs_one(hc, "post2", 0x15a);
 +}
 +
  void
  bsd_init(void)
  {
-@@ -579,6 +657,9 @@
+@@ -579,6 +693,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif

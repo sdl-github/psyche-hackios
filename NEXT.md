@@ -993,3 +993,24 @@ PSYCHE-UFS uic tx1 is=400 hcs=10f             ← 完成位又置上，HCS 的 b
 1. 清 `HCE`（0x34）→ 等 → 重新置 `HCE` → 再看 `HCS.UCCS` 是否掉（规范里 HCE 的下降沿会复位 UIC 状态机）
 2. 若仍不掉：按规范做一次 `DME_LINKSTARTUP`（UICCMD 0x16），成功后再读 PA 属性
 3. 不要再把「`ARG2`=0」当成功：要求 `HCS.UCCS` 在命令期间有 0→1 的跳变，否则判失败
+
+### 12.21 HCE 复位是破坏性的：UIC 需要自己初始化
+
+```
+PSYCHE-UFS uic pre is=400->0 hcs 10f->10f      ← 复位前：命令仍未执行（spins=0、arg 不变）
+PSYCHE-UFS uic hs off 1->0 hcs=8               ← 清 HCE 后只剩 UPMS(0x8)
+PSYCHE-UFS uic hs on hcs1 hcs8 spins=100000    ← 重新置 HCE：UCRDY 再也不回来
+PSYCHE-UFS uic post1 ... hcs 8->0              ← 连 UPMS 也掉了
+PSYCHE-UFS uic post2 arg 158 5 0               ← 开始回 rc=5（UIC 未就绪）
+```
+
+两条结论：
+
+1. **固件留下的状态不能直接发 UIC 命令**：`UCRDY=1` 时写 `UICCMD(0x90)` 也只是把 `IS` 的
+   完成位置起来，`ARG2/ARG3` 不写回（等价于命令被忽略），`HCS` 的 bit8 一直为 1 且清不掉
+2. **清 HCE 会把主机态一起清掉**：`UTRLRDY/UCRDY` 消失，重新置 HCE 后也不会自己回来——
+   按规范，`HCE=1` 之后软件必须自己写 `UTRLBA/UTMRLBA` 并做 UIC 初始化，UCRDY 才会重新出现
+
+所以下一步不是"再试一个寄存器"，而是把 `hostBringUp` 里最小的那一段搬进探针：分配/写入
+请求队列基址 → 置 HCE → 等 UCRDY → UIC 初始化（含 `DME_LINKSTARTUP`）→ 再读 PA 属性。
+这也意味着 UFS 这块已经进入"写驱动"的范畴，不再是一次寄存器试验。

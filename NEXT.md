@@ -667,3 +667,36 @@ pc: OSMetaClass::postModLoad()+0x288
 
 `scripts/make-kernel.sh` 里现在写死了 `--skip-prelink`，到时候要加一个开关。
 之前编译需要 IPSW 里的 kernelcache、trust cache 和 Data seed，这条正式成为阻塞项。
+
+### 12.8 prelink 之后：AppleARMCPU 拒绝 CPU 配置
+
+拿到 IPSW（iPadOS 17.7.11 / 21H461，`iPad7,1`、`j120ap`、`0x8011`）后：
+
+```sh
+./unixnu ipsw fetch --ipsw <ipsw>          # KernelCache / DeviceTree / StaticTrustCache
+IPSW=<ipsw> scripts/make-kernel.sh               # prelink，带上 Apple kext
+./unixnu build payload --ipsw <ipsw> --unique-chip-id 035b956a
+```
+
+prelink 内核越过了 `OSMetaClass::postModLoad`（IOKit 初始化），进入平台 kext，然后停在：
+
+```
+"CPU configuration in device tree is invalid" @AppleARMCPU.c:111
+```
+
+试过的两件事（都没解决）：
+
+1. 加 `smp-eight-cpus.patch`（`MAX_CPUS 4 → 8`）——仍是同一条断言
+2. 加 `smp-two-clusters.patch`（`MAX_CPU_CLUSTERS 1 → 2`）+ DTS 给 cpu0-3 标
+   `unixnu,cluster-type = "E"`、cpu4-7 标 `"P"`（ADT 里已有 8 个 `cluster-type`）——仍是同一条断言
+
+已知事实：
+
+- 内核缓存里有 `cluster-type`（2 处）、`cpu-id`（4 处）、`timebase-frequency`（1 处）
+- 我们的 ADT `/cpus` 每个 CPU 有：`reg`、`state`、`device_type`、`compatible`、
+  `timebase-frequency`、`cluster-type`；**没有 `cpu-id`**
+- `ArmDTPlatform` 只是把 ADT 的 `/cpus` 原样发布，不补字段
+
+下一步建议：从 kernelcache 里定位这条字符串的引用（ADRP/ADD xref），反汇编
+`AppleARMCPU` 的校验分支，确认它到底比对哪些属性/数量；再决定是补 ADT 字段
+（例如 `cpu-id`）还是改拓扑。

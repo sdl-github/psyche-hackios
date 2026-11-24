@@ -805,3 +805,25 @@ function-ipi_dispatch_other 的尾部 u32 = interrupts[2]
 
 另外记一笔：帧缓冲是 device 内存，`memset`/`memmove` 会走 `dc zva` 触发
 "Unaligned kernel data abort"，控制台滚动必须用 4 字节 volatile 写。
+
+### 12.13 内核进入 BSD，等待根设备
+
+IPI 号改成步长 2 之后，AppleARMCPU 校验通过，内核一路走到 BSD 初始化：
+
+```
+MAC Framework successfully initialized
+com.apple.filesystems.apfs load succeeded          (apfs 2236.140.6)
+waiting on <dict ... IOProviderClass=IOMedia ... Apple_IFS ...>
+```
+
+最后一行是内核在等根设备：APFS 需要一个 IOMedia（块设备）作为根。也就是进入 Stage 6
+（存储 / 根卷）。日志里同时能看到这几类“缺件”，都是预期内的：
+
+- `AppleImage4: magazine[...]: failed to read nonce slot data` —— 没有 trust cache / nonce
+- `AppleARMSFRManifest: Failed to open reg-entry /chosen/secure-boot-hashes` —— /chosen 没这些节点
+- `IONVRAMCHIPHandler: No _nvramController` + `serializeVariables failed` —— 没有 NVRAM 控制器
+- `debug_log_init: Error!! gPanicBase is still not initialized` —— 没有 pram 预留区（已知）
+
+下一步是给内核一个块设备：`NativeUfs`（UFS 控制器，porting.toml 的 storage 区已记下
+0x1d84000 / ICE 0x1d90000 / PHY 0x1d87000，且无 SMMU 附加），再让 apfs 认到 Data 卷。
+`board.toml` 的 `[components] include` 目前还没有 `NativeUfs`。

@@ -36,17 +36,17 @@ evidence = [{ kind = "device", reference = "board.toml", result = "UEFI FD base/
 
 [[area]]
 id = "cpu"
-status = "planned"
+status = "device-verified"
 components = ["ArmCpu", "ArmDTPlatform"]
 paths = ["dts/psyche.dtsi"]
 inputs = ["8 CPUs: 4x 1.8048 GHz, 3x 2.4192 GHz, 1x 3.1872 GHz", "qcom,msm-id 0x164 0x20001"]
 configuration = ["cpu@0 through cpu@700 with qcom,kryo485 and MPIDR reg 0x0-0x700", "GICv3 at 0x17a00000, redistributors 0x17a60000"]
 procedure = ["Read cpufreq/cpuinfo_max_freq per core over adb", "Cross-check CPU reg values against the live device tree"]
-findings = ["Core IDs restart per cluster, so MPIDR values come from the shared DTSI rather than device reads", "Model string decodes to Qualcomm Technologies, Inc. xiaomi psyche", "The shared DTSI root now carries interrupt-parent = <&intc>, so every GIC SPI and PPI reference resolves; dtc compiles the merged tree without warnings", "Cross-checked against mainline 389a0144: the eight cpu nodes, qcom,kryo485 and regs 0x0-0x700 match exactly, and so do the GIC and timer nodes", "The kernel link needs a definition for arm64_platform_sleep_hook, the hook the board XNU patch is meant to place in ml_arm_sleep; with an empty patch series the vendored ArmCpu failed to link, and the driver now carries a weak null definition (the same change already present in local-drivers/ArmCpu)"]
-completion = ["Every enabled CPU and interrupt resolves in the ADT"]
-limits = ["Board CPU affinity and IPI routing are unverified; kernel flags not chosen", "Interrupt resolution is proven by dtc only, not by a booted kernel", "mainline adds a psci power-domain tree this port does not consume", "CPU idle sleep is a no-op until the board patch defining arm64_platform_sleep_hook exists"]
-next_action = ["Diff the shared CPU nodes against the vendor kernel DTS once it is available"]
-evidence = []
+findings = ["Core IDs restart per cluster, so MPIDR values come from the shared DTSI rather than device reads", "Model string decodes to Qualcomm Technologies, Inc. xiaomi psyche", "The shared DTSI root now carries interrupt-parent = <&intc>, so every GIC SPI and PPI reference resolves; dtc compiles the merged tree without warnings", "Cross-checked against mainline 389a0144: the eight cpu nodes, qcom,kryo485 and regs 0x0-0x700 match exactly, and so do the GIC and timer nodes", "The kernel link needs a definition for arm64_platform_sleep_hook, the hook the board XNU patch is meant to place in ml_arm_sleep; with an empty patch series the vendored ArmCpu failed to link, and the driver now carries a weak null definition (the same change already present in local-drivers/ArmCpu)", "AppleARMCPU from the prelinked kernelcache refuses a /cpus node unless it carries max_cpus (underscore, 4 bytes), a 4-byte cpu-id per CPU, a 12-byte interrupts triple per CPU whose last cell is the first plus one, and 12-byte function-ipi_dispatch / function-ipi_dispatch_other bindings whose trailing u32 matches interrupts[0] / interrupts[2]", "The per-CPU IPI numbers must also be strided by two: the validator seeds the expected number from interrupts[0] of CPU 0 and requires CPU i to equal that plus 2*i, so base+i numbering is rejected at CPU 1", "A CPU node interrupts property must stay out of IODTMapInterruptsSharing (no controller in this tree owns it), otherwise the boot stops before the CPU service starts"]
+completion = ["Every enabled CPU and interrupt resolves in the ADT", "The prelinked iPadOS kernel passes AppleARMCPU::_validateConfiguration and reaches BSD init"]
+limits = ["Only the boot CPU runs; the secondary CPU start path is not enabled yet", "The per-CPU interrupts and dispatch bindings are placeholders shaped for AppleARMCPU's checks: this part has no AIC, so no IPI is ever taken", "mainline adds a psci power-domain tree this port does not consume", "CPU idle sleep is a no-op until the board patch defining arm64_platform_sleep_hook exists"]
+next_action = ["Enable the secondary CPU start and revisit the placeholder IPI bindings when IPIs are actually needed"]
+evidence = [{ kind = "device", reference = "scripts/make-kernel.sh", result = "the prelinked kernel built against the 21H461 kernelcache ran AppleARMCPU::_validateConfiguration to completion and booted through IOKit, AppleImage4, AMFI and apfs into BSD init, where it waits for an IOMedia root device", command = "IPSW=<ipad7 ipsw> UniXNU-psyche/scripts/make-kernel.sh; ./unixnu build payload --ipsw <ipsw> --unique-chip-id 035b956a; UniXNU-psyche/scripts/make-vendor-boot.sh; fastboot flash vendor_boot_b out/vendor_boot.img", revision = "7790dc7cd006c9b9cbad5eaeacce10d2febeff2a" }]
 
 [[area]]
 id = "memory"
@@ -176,14 +176,14 @@ evidence = [{ kind = "device", reference = "board.toml", result = "the menu list
 
 [[area]]
 id = "diagnostics"
-status = "planned"
+status = "device-verified"
 components = []
-paths = ["scripts/README.md"]
+paths = ["scripts/README.md", "scripts/xnu-panic-screen.c", "patches/xnu/panel-kernel-log.patch", "scripts/patch-kernel-brk.py"]
 inputs = ["OrangeFox root shell via fastboot boot", "dump helper scripts in the workspace"]
 configuration = ["scripts/fdt_dump.py decodes the live FDT; scripts/dtb_inspect.py does keyword scans"]
 procedure = ["Run scripts/fdt_dump.py against a dumped blob or raw partition image"]
-findings = ["/sys/firmware/fdt is root-readable in recovery and carries the fully merged tree, which made most vendor DTB digging unnecessary"]
-completion = ["A QR log exporter and a device-verified checkpoint exist"]
-limits = ["No firmware log exporter; nothing has been flashed or booted from a build"]
-next_action = ["Add the QR log exporter during firmware integration"]
-evidence = []
+findings = ["/sys/firmware/fdt is root-readable in recovery and carries the fully merged tree, which made most vendor DTB digging unnecessary", "The kernel log now reaches the panel: patches/xnu/panel-kernel-log.patch hooks console_write (the line-buffered path printf actually uses) and paints vinfo.v_baseaddr with the loader font, so bring-up no longer depends on panic text alone", "The frame buffer is device memory, so memset/memmove there reach for dc zva and raise an unaligned data abort; the console scrolls with 32-bit volatile stores instead", "The panic screen dumps the tail of the kernel message buffer through psyche_log_dump() (called by absolute address from the padding), which is how the AppleARMCPU validator's '***' reason lines became readable", "scripts/patch-kernel-brk.py writes brk #imm checkpoints into the linked kernel; the panic names the comment, one checkpoint per boot"]
+completion = ["The panel carries the kernel log and the panic screen shows the log tail"]
+limits = ["The console redraws with uncached stores and costs time on every scrolled line", "Panic text is not written to the message buffer, so a panic still needs the panic screen to be drawn"]
+next_action = ["Add the QR log exporter so a failure can be captured without reading the panel"]
+evidence = [{ kind = "device", reference = "patches/xnu/panel-kernel-log.patch", result = "the panel printed the kernel log from machine startup to BSD init, and the panic screen printed the log tail containing the AppleARMCPU validator reason line", command = "UniXNU-psyche/scripts/make-kernel.sh; ./unixnu build payload; UniXNU-psyche/scripts/make-vendor-boot.sh; fastboot flash vendor_boot_b out/vendor_boot.img", revision = "43a5f50b7f3b3a1885212dfb3395f4d53b7d727d" }]

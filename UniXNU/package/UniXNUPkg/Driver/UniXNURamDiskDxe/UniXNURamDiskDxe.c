@@ -10,9 +10,12 @@
 #include <Library/DebugLib.h>
 #include <Library/FdtLib.h>
 #include <Library/HobLib.h>
+#include <Library/PrintLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/DiskIo.h>
+#include <Protocol/SimpleFileSystem.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/Decompress.h>
 
@@ -20,6 +23,12 @@
 STATIC CONST EFI_GUID mEntryArgHobGuid = {
   0xDAEE82E6, 0x8090, 0x4E72, { 0xBF, 0xB9, 0x78, 0xC1, 0x3C, 0xD4, 0xE3, 0x59 }
 };
+
+STATIC
+VOID
+SetStatus (
+  IN CONST CHAR16  *Text
+  );
 
 STATIC
 UINT64
@@ -57,6 +66,12 @@ STATIC EFI_BLOCK_IO_MEDIA       mMedia;
 STATIC EFI_DECOMPRESS_PROTOCOL  *mDecompress;
 STATIC UINTN                    mSourceBytes;
 STATIC UINT64                   mLogicalBytes;
+
+//
+// A header v3 boot image places the ramdisk at 0x81000000 from the DRAM base.
+// When the firmware has no device tree to read /chosen from, probe that address.
+//
+#define FIXED_INITRD_BASE  0x81000000ULL
 STATIC UINT32                   mChunkCount;
 STATIC UINT8                    *mChunkCache;
 STATIC VOID                     *mScratch;
@@ -208,6 +223,106 @@ STATIC EFI_BLOCK_IO_PROTOCOL  mBlockIo = {
   RamBlockFlush
 };
 
+
+STATIC
+VOID
+PublishFixedRamdisk (
+  VOID
+  )
+{
+  CONST UINT8  *Sector;
+  UINT64       SectorBytes;
+  UINT64       TotalSectors;
+  UINT64       Bytes;
+  EFI_HANDLE   Handle;
+  EFI_STATUS   Status;
+
+  Sector = (CONST UINT8 *)(UINTN)FIXED_INITRD_BASE;
+  if ((Sector[510] != 0x55) || (Sector[511] != 0xAA)) {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no FAT signature at 0x%lx\n", FIXED_INITRD_BASE));
+    SetStatus (L"fixed 0x81000000: no FAT signature");
+    return;
+  }
+
+  SectorBytes  = ReadUnaligned16 ((CONST UINT16 *)(Sector + 11));
+  TotalSectors = ReadUnaligned16 ((CONST UINT16 *)(Sector + 19));
+  if (TotalSectors == 0) {
+    TotalSectors = ReadUnaligned32 ((CONST UINT32 *)(Sector + 32));
+  }
+
+  if (((SectorBytes != 512) && (SectorBytes != 1024) && (SectorBytes != 2048) && (SectorBytes != 4096)) ||
+      (TotalSectors == 0))
+  {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: unusable FAT geometry at 0x%lx\n", FIXED_INITRD_BASE));
+    SetStatus (L"fixed 0x81000000: unusable FAT geometry");
+    return;
+  }
+
+  Bytes = SectorBytes * TotalSectors;
+  if ((Bytes < RAM_BLOCK_SIZE) || (Bytes > 1024ULL * 1024 * 1024)) {
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: implausible ramdisk size 0x%lx\n", Bytes));
+    return;
+  }
+
+  Bytes         = (Bytes + RAM_BLOCK_SIZE - 1) / RAM_BLOCK_SIZE * RAM_BLOCK_SIZE;
+  mRamBase      = (UINT8 *)(UINTN)FIXED_INITRD_BASE;
+  mSourceBytes  = (UINTN)Bytes;
+  mLogicalBytes = Bytes;
+  mMedia.MediaId          = 1;
+  mMedia.RemovableMedia   = FALSE;
+  mMedia.MediaPresent     = TRUE;
+  mMedia.LogicalPartition = FALSE;
+  mMedia.ReadOnly         = TRUE;
+  mMedia.WriteCaching     = FALSE;
+  mMedia.BlockSize        = RAM_BLOCK_SIZE;
+  mMedia.IoAlign          = 1;
+  mMedia.LastBlock        = mLogicalBytes / RAM_BLOCK_SIZE - 1;
+
+  Handle = NULL;
+  Status = gBS->InstallMultipleProtocolInterfaces (
+                  &Handle,
+                  &gEfiDevicePathProtocolGuid,
+                  &mDevicePath,
+                  &gEfiBlockIoProtocolGuid,
+                  &mBlockIo,
+                  NULL
+                  );
+  DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: fixed ramdisk 0x%lx size 0x%lx %r\n", FIXED_INITRD_BASE, Bytes, Status));
+  if (!EFI_ERROR (Status)) {
+    gBS->ConnectController (Handle, NULL, NULL, TRUE);
+    SetStatus (L"published at the fixed 0x81000000 address");
+  }
+}
+
+
+//
+// Bring-up aid: the driver's DEBUG lines scroll off the panel before anyone
+// reads them. Publish the last outcome as a variable so a later app can show it.
+//
+STATIC CHAR16  mStatusText[96];
+
+//
+// A UEFI variable write is refused by the platform's variable policy, so the
+// outcome travels in a configuration table entry instead.
+//
+STATIC
+VOID
+SetStatus (
+  IN CONST CHAR16  *Text
+  )
+{
+  UINTN  Length;
+
+  Length = StrLen (Text);
+  if (Length > ARRAY_SIZE (mStatusText) - 1) {
+    Length = ARRAY_SIZE (mStatusText) - 1;
+  }
+
+  CopyMem (mStatusText, Text, Length * sizeof (CHAR16));
+  mStatusText[Length] = L'\0';
+  gBS->InstallConfigurationTable ((EFI_GUID *)&mEntryArgHobGuid, mStatusText);
+}
+
 STATIC
 VOID
 PublishInitrd (
@@ -227,6 +342,7 @@ PublishInitrd (
   Chosen = FdtPathOffset (Fdt, "/chosen");
   if (Chosen < 0) {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no /chosen\n"));
+    SetStatus (L"device tree has no /chosen");
     return;
   }
 
@@ -237,6 +353,7 @@ PublishInitrd (
   {
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: chosen=%d startlen=%d endlen=%d\n", (INT32)Chosen, StartLength, EndLength));
     DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no initrd in /chosen\n"));
+    SetStatus (L"/chosen has no initrd");
     return;
   }
 
@@ -315,9 +432,52 @@ PublishInitrd (
   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: initrd block device 0x%lx size 0x%lx %r\n", Start, End - Start, Status));
   if (!EFI_ERROR (Status)) {
     //
-    // Let the disk and filesystem drivers bind now instead of waiting for BDS.
+    // DiskIoDxe installs the protocol FatDriverBindingSupported opens; Fat only
+    // binds after that, and a single connect pass can run before either driver
+    // is ready, so retry until the filesystem appears.
     //
-    gBS->ConnectController (Handle, NULL, NULL, TRUE);
+    UINTN    Attempt;
+    BOOLEAN  HasDisk;
+    BOOLEAN  HasFs;
+    VOID     *Interface;
+
+    HasDisk = FALSE;
+    HasFs   = FALSE;
+    for (Attempt = 0; Attempt < 20; Attempt++) {
+      gBS->ConnectController (Handle, NULL, NULL, TRUE);
+      HasDisk = !EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, &Interface));
+      HasFs   = !EFI_ERROR (gBS->HandleProtocol (Handle, &gEfiSimpleFileSystemProtocolGuid, &Interface));
+      if (HasFs) {
+        break;
+      }
+
+      gBS->Stall (50 * 1000);
+    }
+
+    {
+      CONST UINT8  *Head;
+      UINT16       Tail;
+
+      Head = (CONST UINT8 *)(UINTN)Start;
+      Tail = ReadUnaligned16 ((CONST UINT16 *)(Head + 510));
+      UnicodeSPrint (
+        mStatusText,
+        sizeof (mStatusText),
+        L"published %lx-%lx io=%d fs=%d hdr=%02x%02x%02x%02x sig=%04x",
+        Start,
+        End,
+        HasDisk ? 1 : 0,
+        HasFs ? 1 : 0,
+        Head[0],
+        Head[1],
+        Head[2],
+        Head[3],
+        Tail
+        );
+    }
+    gBS->InstallConfigurationTable ((EFI_GUID *)&mEntryArgHobGuid, mStatusText);
+  } else {
+    SetStatus (L"block device install failed");
   }
 }
 
@@ -334,7 +494,9 @@ UniXNURamDiskDxeEntry (
   Hob = GetFirstGuidHob (&mEntryArgHobGuid);
   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: entry arg HOB %p\n", Hob));
   if (Hob == NULL) {
-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB\n"));
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: no entry argument HOB, probing 0x%lx\n", FIXED_INITRD_BASE));
+    SetStatus (L"no SEC entry HOB");
+    PublishFixedRamdisk ();
     return EFI_SUCCESS;
   }
 
@@ -345,7 +507,9 @@ UniXNURamDiskDxeEntry (
   Dtb = ReadUnaligned64 ((CONST UINT64 *)GET_GUID_HOB_DATA (Hob));
   DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 = 0x%lx (hob size 0x%x)\n", Dtb, (UINT32)GET_GUID_HOB_DATA_SIZE (Hob)));
   if ((Dtb == 0) || ((Dtb & 3) != 0) || (FdtCheckHeader ((VOID *)(UINTN)Dtb) != 0)) {
-    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree\n", Dtb));
+    DEBUG ((DEBUG_ERROR, "UNIXNURAMDISK: x0 0x%lx is not a device tree, probing 0x%lx\n", Dtb, FIXED_INITRD_BASE));
+    SetStatus (L"x0 is not a device tree");
+    PublishFixedRamdisk ();
     return EFI_SUCCESS;
   }
 

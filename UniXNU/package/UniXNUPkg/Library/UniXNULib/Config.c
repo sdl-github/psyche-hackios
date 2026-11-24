@@ -1497,7 +1497,8 @@ STATIC
 BOOLEAN
 TryVolume (
   IN UNIXNU_CONFIG   *Config,
-  IN EFI_HANDLE  Volume
+  IN EFI_HANDLE  Volume,
+  IN BOOLEAN     Log
   )
 {
   EFI_STATUS  Status;
@@ -1508,6 +1509,10 @@ TryVolume (
 
   Status = UniXNUReadFile (Volume, (CONST CHAR16 *)PcdGetPtr (PcdUniXNUConfigPath), (VOID **)&Text, &Size);
   if (EFI_ERROR (Status)) {
+    if (Log) {
+      UniXNULog ("config: a volume has no configuration file");
+    }
+
     return FALSE;
   }
 
@@ -1548,17 +1553,40 @@ UniXNUConfigLoad (
   // The volume UniXNU was started from wins; then every other volume.
   //
   if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Self))) {
-    Loaded = TryVolume (Config, Self->DeviceHandle);
+    Loaded = TryVolume (Config, Self->DeviceHandle, TRUE);
   }
 
   if (!Loaded && (Config->Error[0] == '\0')) {
-    Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
-    if (!EFI_ERROR (Status)) {
-      for (Index = 0; Index < Count && !Loaded && Config->Error[0] == '\0'; Index++) {
-        Loaded = TryVolume (Config, Handles[Index]);
+    UINTN  Round;
+
+    //
+    // The payload ramdisk turns into a FAT volume a moment after the app
+    // starts, so the first scan can run before it exists. Retry before giving
+    // up and falling back to the built-in configuration.
+    //
+    for (Round = 0; (Round < 20) && !Loaded && (Config->Error[0] == '\0'); Round++) {
+      if (Round != 0) {
+        gBS->Stall (150 * 1000);
+      }
+
+      Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+      if (EFI_ERROR (Status)) {
+        continue;
+      }
+
+      if (Round == 0) {
+        UniXNULog ("config: %u filesystem handle(s) at scan time", (UINT32)Count);
+      }
+
+      for (Index = 0; (Index < Count) && !Loaded && (Config->Error[0] == '\0'); Index++) {
+        Loaded = TryVolume (Config, Handles[Index], Round == 19);
       }
 
       FreePool (Handles);
+    }
+
+    if (!Loaded) {
+      UniXNULog ("config: no configuration after %u scan round(s)", (UINT32)Round);
     }
   }
 

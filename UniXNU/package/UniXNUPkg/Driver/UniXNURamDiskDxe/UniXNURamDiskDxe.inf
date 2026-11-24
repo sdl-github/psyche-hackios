@@ -26,6 +26,8 @@
   gEfiBlockIoProtocolGuid                       ## PRODUCES
   gEfiDevicePathProtocolGuid                    ## PRODUCES
   gEfiDecompressProtocolGuid                    ## CONSUMES
+  gEfiDiskIoProtocolGuid                       ## SOMETIMES_CONSUMES
+  gEfiSimpleFileSystemProtocolGuid             ## SOMETIMES_CONSUMES
 
 [Depex]
   TRUE

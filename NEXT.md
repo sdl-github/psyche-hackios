@@ -779,3 +779,29 @@ panic 屏幕画出来的那一屏，所以 AppleARMCPU 的 `***` 诊断行一直
 - `at s1e1r` 的可读性检查和 panic 屏幕里给字符串用的是同一套，它还要求
   `(par >> 60) != 0`，也就是拒绝 device 内存——帧缓冲正好是 device/WC 映射，会被这个条件
   挡掉。这里只判断 `!(par & 1)`（成功翻译即可）。
+
+### 12.12 日志尾部转储与 per-CPU IPI 步长
+
+`psyche_log_dump()`（`panel-kernel-log.patch`，内核文本里，无 padding 限制）从 `msgbufp`
+倒着按「完整行」取最后几十行画在 panic 信息下面；panic 屏幕通过绝对地址调用它
+（`-DLOGDUMP=...`，符号 `_psyche_log_dump`）。这样每次 panic 都能看到断前那段 `***`。
+
+第一次拿到的原因：
+
+```
+*** boot appleARMCPU::validateConfiguration():
+Expected ipi_dispatch 66 for CPU 1 actual 65
+```
+
+对照 `_validateConfiguration` 末尾的一致性循环（0x49871c4 起）：它把 CPU0 的
+`interrupts[0]` 当基址，期望 CPU i 的 IPI 号是 `base + 2*i`（每核两个连续号），
+所以我们原来 `base + i` 的写法在 CPU 1 就被否了。`devicetree.py` 改成
+
+```
+interrupts[0] = 0x40 + 2*ordinal      interrupts[2] = interrupts[0] + 1
+function-ipi_dispatch       的尾部 u32 = interrupts[0]
+function-ipi_dispatch_other 的尾部 u32 = interrupts[2]
+```
+
+另外记一笔：帧缓冲是 device 内存，`memset`/`memmove` 会走 `dc zva` 触发
+"Unaligned kernel data abort"，控制台滚动必须用 4 字节 volatile 写。

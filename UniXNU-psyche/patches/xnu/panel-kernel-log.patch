@@ -1,8 +1,8 @@
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
-index e6d38d3..ce45b5e 100644
+index e6d38d3..0dc85e4 100644
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -520,9 +520,161 @@ console_resume()
+@@ -520,9 +520,248 @@ console_resume()
   * @param str The string of characters to print.
   * @param size The number of characters in `str` to print.
   */
@@ -16,6 +16,9 @@ index e6d38d3..ce45b5e 100644
 + * PE_init_platform fills vinfo from the video information in /chosen; its
 + * v_baseaddr is the kernel mapping of the frame buffer the loader handed
 + * over, so characters can be painted straight into it.
++ *
++ * The frame buffer is device memory: memcpy/memset would reach for dc zva and
++ * fault, so every access here is a volatile 32-bit word.
 + */
 +extern struct vc_info vinfo;
 +
@@ -66,13 +69,48 @@ index e6d38d3..ce45b5e 100644
 +}
 +
 +static void
++fb_log_glyph(volatile uint32_t *base, uint32_t rowbytes, uint32_t x, uint32_t y, char ch)
++{
++	uint32_t row, col, bits;
++	uint64_t glyph;
++
++	if (ch < 32 || ch > 126) {
++		return;
++	}
++	glyph = fb_font[ch - 32];
++	for (row = 0; row < 12; row++) {
++		bits = (uint32_t)((row < 6) ? (glyph >> 32) >> (row * 5) : glyph >> ((row - 6) * 5));
++		if (!bits) {
++			continue;
++		}
++		for (col = 0; col < 5; col++) {
++			uint32_t dy, dx;
++			if (!((bits >> col) & 1)) {
++				continue;
++			}
++			for (dy = 0; dy < FB_SCALE; dy++) {
++				for (dx = 0; dx < FB_SCALE; dx++) {
++					base[(uint64_t)(y + row * FB_SCALE + dy) * rowbytes / 4
++					    + (uint64_t)(x + col * FB_SCALE + dx)] = 0xFFFFFFFFu;
++				}
++			}
++		}
++	}
++}
++
++static void
 +fb_log_scroll(volatile uint32_t *base, uint32_t height, uint32_t rowbytes)
 +{
-+	uint8_t *p = (uint8_t *)base;
-+	uint32_t move = (height - FB_LINE) * rowbytes;
++	uint32_t words = height * rowbytes / 4;
++	uint32_t shift = FB_LINE * (rowbytes / 4);
++	uint32_t i;
 +
-+	memmove(p, p + (uint64_t)FB_LINE * rowbytes, move);
-+	memset(p + move, 0, (uint64_t)FB_LINE * rowbytes);
++	for (i = 0; i + shift < words; i++) {
++		base[i] = base[i + shift];
++	}
++	for (; i < words; i++) {
++		base[i] = 0;
++	}
 +	fb_log_y -= FB_LINE;
 +}
 +
@@ -80,8 +118,7 @@ index e6d38d3..ce45b5e 100644
 +fb_log_putc(char ch)
 +{
 +	volatile uint32_t *base;
-+	uint32_t width, height, rowbytes, row, col, bits;
-+	uint64_t glyph;
++	uint32_t width, height, rowbytes;
 +
 +	if (!vinfo.v_baseaddr || vinfo.v_depth != 32 || !vinfo.v_rowbytes) {
 +		return;
@@ -121,30 +158,80 @@ index e6d38d3..ce45b5e 100644
 +		fb_log_x = 0;
 +		fb_log_y += FB_LINE;
 +	}
-+	glyph = fb_font[ch - 32];
-+	for (row = 0; row < 12; row++) {
-+		bits = (uint32_t)((row < 6) ? (glyph >> 32) >> (row * 5) : glyph >> ((row - 6) * 5));
-+		if (!bits) {
-+			continue;
-+		}
-+		for (col = 0; col < 5; col++) {
-+			uint32_t dy, dx;
-+			if (!((bits >> col) & 1)) {
-+				continue;
-+			}
-+			for (dy = 0; dy < FB_SCALE; dy++) {
-+				for (dx = 0; dx < FB_SCALE; dx++) {
-+					base[(uint64_t)(fb_log_y + row * FB_SCALE + dy) * rowbytes / 4
-+					    + (uint64_t)(fb_log_x + col * FB_SCALE + dx)] = 0xFFFFFFFFu;
-+				}
-+			}
-+		}
-+	}
++	fb_log_glyph(base, rowbytes, (uint32_t)fb_log_x, (uint32_t)fb_log_y, ch);
 +	fb_log_x += FB_CELL;
 +
 +wrap:
 +	while (fb_log_y + FB_LINE > height) {
 +		fb_log_scroll(base, height, rowbytes);
++	}
++}
++
++/* struct msgbuf: int magic, size, bufx, bufr; char *bufc. */
++struct psyche_msgbuf {
++	int magic, size, bufx, bufr;
++	char *bufc;
++};
++extern struct psyche_msgbuf *msgbufp;
++
++/* Draw the tail of the kernel log below row `top`. The panic screen calls this
++ * through an absolute address right after it draws the panic message: the
++ * lines a kext printed just before it asserted are the ones worth reading. */
++void
++psyche_log_dump(uint32_t top)
++{
++	volatile uint32_t *base = (volatile uint32_t *)vinfo.v_baseaddr;
++	uint32_t width = vinfo.v_width, height = vinfo.v_height, rowbytes = vinfo.v_rowbytes;
++	struct psyche_msgbuf *m = msgbufp;
++	uint32_t cols, rows, lines, start, i, x, y;
++	char ch;
++
++	if (!base || !rowbytes || !width || !height) {
++		return;
++	}
++	if (!m || m->magic != 0x063061 || !m->bufc || m->bufx <= 0 || m->bufx > m->size) {
++		return;
++	}
++	cols = width / FB_CELL;
++	rows = (height - top) / FB_LINE;
++	if (cols == 0 || rows < 3) {
++		return;
++	}
++	/* Walk back over complete lines so the newest one is never cut off; the
++	 * lines are shorter than `cols`, so a character budget would overshoot. */
++	start = (uint32_t)m->bufx;
++	lines = 0;
++	while (start > 0 && lines < rows - 1) {
++		start--;
++		if (m->bufc[start] == '\n') {
++			lines++;
++		}
++	}
++	if (start > 0) {
++		start++;
++	}
++	x = 0;
++	y = top;
++	for (i = start; i < (uint32_t)m->bufx && y + FB_LINE <= height; i++) {
++		ch = m->bufc[i];
++		if (ch == '\n') {
++			x = 0;
++			y += FB_LINE;
++			continue;
++		}
++		if (ch == '\r') {
++			x = 0;
++			continue;
++		}
++		if (x + FB_CELL > width) {
++			x = 0;
++			y += FB_LINE;
++			if (y + FB_LINE > height) {
++				break;
++			}
++		}
++		fb_log_glyph(base, rowbytes, x, y, ch);
++		x += FB_CELL;
 +	}
 +}
 +#endif /* __arm64__ */

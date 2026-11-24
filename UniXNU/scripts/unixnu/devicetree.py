@@ -392,15 +392,17 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
                       ('timebase-frequency', struct.pack('<I', cpus.scalar('timebase-frequency'))),
                       # AppleARMCPU::_validateConfiguration requires a 4-byte cpu-id per CPU.
                       ('cpu-id', struct.pack('<I', ordinal)),
-                      # ... and a 12-byte interrupts property per CPU whose last cell is
-                      # the first cell plus one; the values themselves are only checked
-                      # for that relation (there is no AIC on this part).
-                      ('interrupts', struct.pack('<III', 0x40 + ordinal, ordinal, 0x41 + ordinal)),
+                      # ... and a 12-byte interrupts property per CPU. AppleARMCPU
+                      # expects two consecutive IPI numbers per CPU, strided by two
+                      # across the CPUs ("Expected ipi_dispatch %d for CPU %d actual
+                      # %d"), and the last cell must be the first one plus one. The
+                      # numbers are only checked for that relation (no AIC here).
+                      ('interrupts', struct.pack('<III', 0x40 + 2 * ordinal, ordinal, 0x41 + 2 * ordinal)),
                       # AppleARMCPU also wants a 12-byte dispatch binding per CPU whose
                       # trailing u32 matches the matching cell of "interrupts". Nothing
                       # sends IPIs yet, so the bound function stays null.
-                      ('function-ipi_dispatch', struct.pack('<QI', 0, 0x40 + ordinal)),
-                      ('function-ipi_dispatch_other', struct.pack('<QI', 0, 0x41 + ordinal))]
+                      ('function-ipi_dispatch', struct.pack('<QI', 0, 0x40 + 2 * ordinal)),
+                      ('function-ipi_dispatch_other', struct.pack('<QI', 0, 0x41 + 2 * ordinal))]
         if 'unixnu,cluster-type' in entry.properties:
             # XNU reads the cluster type as an integer character: 'E' or 'P'.
             kind = entry.strings('unixnu,cluster-type')

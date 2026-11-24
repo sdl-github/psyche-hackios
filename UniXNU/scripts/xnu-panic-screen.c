@@ -38,6 +38,12 @@ struct ctx {
 #ifndef PANIC_TEXT
 #define PANIC_TEXT 0UL
 #endif
+/* The kernel's console patch exports psyche_log_dump(): it paints the tail of
+ * the kernel message buffer, where the lines a kext printed before it asserted
+ * live. Kernels without it get 0 (no dump). */
+#ifndef LOGDUMP
+#define LOGDUMP 0UL
+#endif
 #define PANIC_TEXT_BYTES 2048   /* boot_progress_panic_text: a data abort's message with every register, then the frames */
 
 __attribute__((noreturn)) static void park (void)
@@ -275,6 +281,9 @@ __attribute__((noreturn, used, section(".text.b_main"))) void panic_screen_main 
   (void)MAX_MEM;
   hex (&g, "\npages=", *(volatile const u32 *)PAGE_TOTAL);
   hex (&g, "\nfree=", *(volatile const u32 *)PAGE_FREE);
+  if (LOGDUMP) {
+    ((void (*)(u32))LOGDUMP)((u32)g.y);
+  }
   /* The raw argument slots are not dumped: the formatted message above already carries them (room for the PANIC_TEXT copy). */
   mark[0] = 0xC0FFEE11u;
   mark[1] = 0x5CEEDA7Au;

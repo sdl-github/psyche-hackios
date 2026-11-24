@@ -200,6 +200,11 @@ def assemble_c(source, va, workdir, symbols):
                 for base, size, _, _ in SEGMENTS):
             raise SystemExit(f'Missing or invalid diagnostic symbol {name}')
         definitions.append(f'-D{macro}={address:#x}UL')
+    # The panel console patch exports psyche_log_dump(); the panic screen calls
+    # it to paint the kernel log tail under the panic message.
+    dump = symbols.get('_psyche_log_dump')
+    if dump is not None and any(base <= dump and dump + 4 <= base + size for base, size, _, _ in SEGMENTS):
+        definitions.append(f'-DLOGDUMP={dump:#x}UL')
     # Optional: the board's banner buffer for the panic message (kits/sheng/BootProgress.c); kernels without it get 0 (no copy).
     text = symbols.get('_boot_progress_panic_text')
     if text is not None:

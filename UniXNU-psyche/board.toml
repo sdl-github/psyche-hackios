@@ -11,12 +11,25 @@ description = "Xiaomi 12X (psyche), SM8250 / Adreno650v3"
 kit = "psyche"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES", "ShengUfs"]
 
 [kernel]
 defconfig = "psyche_defconfig"
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+# An explicit archives list replaces the derived one, so the arm64 defaults are
+# spelled out and the storage driver follows them.
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "build-mockfs-fixture.py",
+  "build-libpthread-kernel.py",
+  "component:ShengUfs",
+]
 
 [device_tree]
 source = "device:dts/psyche.dtsi"
@@ -50,7 +63,9 @@ volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition
 loader = "firmware"
 title = "UniXNU"
-kernel_args = []
+# Read-only UFS check first: bring the host up, parse LUN 0's GPT, find the
+# userdata partition and read its first block, then panic with the result.
+kernel_args = ["native-ufs-probe=10"]
 
 [package]
 unixnu = "../UniXNU"

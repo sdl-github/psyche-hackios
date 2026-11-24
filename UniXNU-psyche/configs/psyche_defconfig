@@ -6,6 +6,7 @@ CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # corecrypto's AES path comes from the SoftwareAES driver on this profile.
 CONFIG_XNU_SOFTWAREAES=y
-# TODO: qualify the native UFS path against the dumped board DTB before enabling.
-# CONFIG_XNU_NATIVE_UFS is not set
+# Native UFS transport. The node is verified in the dumped board DTB: controller
+# 0x1d84000, ICE 0x1d90000, PHY 0x1d87000, SPI 265, no iommus.
+CONFIG_XNU_NATIVE_UFS=y
 # Adreno650 is not Adreno740: do not enable CONFIG_XNU_NATIVE_ADRENO here.

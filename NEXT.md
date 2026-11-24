@@ -827,3 +827,30 @@ waiting on <dict ... IOProviderClass=IOMedia ... Apple_IFS ...>
 下一步是给内核一个块设备：`NativeUfs`（UFS 控制器，porting.toml 的 storage 区已记下
 0x1d84000 / ICE 0x1d90000 / PHY 0x1d87000，且无 SMMU 附加），再让 apfs 认到 Data 卷。
 `board.toml` 的 `[components] include` 目前还没有 `NativeUfs`。
+
+### 12.14 UFS 集成：能编译能链接，但驱动还没匹配上
+
+按 docs/porting/ufs.md 和 alioth（同为 SM8250、同一 OS profile）的配置接入
+`ShengUfs`：
+
+- `board.toml`：`[components] include` 加 `ShengUfs`；显式写出 `[kernel] archives`
+  （它会替换 arm64 的默认列表，所以 corecrypto / ArmDTPlatform / ArmCpu / SoftwareAES /
+  software-aes-bindings / mockfs / libpthread 都要列上，再加 `component:ShengUfs`）
+- `psyche_defconfig`：`CONFIG_XNU_NATIVE_UFS=y`
+- `[payload] kernel_args = ["native-ufs-probe=10"]`（只读：host bring-up、LUN 0 GPT、
+  userdata、块 0）
+
+结果：**内核编译、链接、prelink 全部通过**，上机日志与上一版完全一样——说明驱动根本没
+attach。原因在源码里：
+
+- 第一个 personality 只匹配 `/cpus` 之外那个 compatible 含 `qcom,qcom,sm8550-ufshc` 的节点，
+  而我们的 ADT 根本没有 UFS 节点（DTS 里 `status = "disabled"`，生成器只导出带
+  `unixnu,adt-name` 的节点）
+- `start()` 只接受 `IOPlatformExpertDevice` 作为 provider，也就是要走
+  `IOMatchCategory = NativeUfsRoot` 那个 personality，本快照里还没有安装
+
+另外这个快照没有 `scripts/build-storage-bindings.py`（别的板子用它给 IOBlockStorageDevice /
+IOMedia 原始符号做绑定），不过不写它也能链接通过。
+
+下一步：把 UFS 节点导出进 ADT（`unixnu,adt-name`、reg、interrupts、clocks、PHY），再决定用
+`qcom,kona-ufshc` 兼容串匹配还是补 `NativeUfsRoot` 匹配类，让 `native-ufs-probe=10` 能跑起来。

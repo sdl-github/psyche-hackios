@@ -500,3 +500,33 @@ ramdisk。** 我们最初把 payload 放进 `boot.img`，驱动读到的内存�
 
 第 1 步必须先行——否则即使 writer 就位，也看不到挂起之前发生了什么。
 第 3/4 步可以并行准备（Linux reader 不依赖 XNU 的存储栈）。
+
+### 12.2 二分结果（2026-11-24 晚）
+
+用探针的 `--reset-after SYMBOL --in FUNCTION`（复位=到了，挂住=没到）逐步定位，
+每个结论一次刷机验证：
+
+| 探针 | 结果 | 结论 |
+| --- | --- | --- |
+| stage 3（MMU 刚开启） | 6 秒后复位 | MMU 使能完成 |
+| `reset-after _arm_vm_init`（in `_arm_init`） | 6 秒后复位 | `arm_vm_init` **正常返回**，页表/MMU 段没问题 |
+| `reset-before _machine_startup` #1 | 不复位 | 没有到达平台专家入口 |
+| `reset-before _PE_init_platform` #2（`arm_vm_init` 之后那次） | 不复位 | 没有到达它 |
+
+所以挂起发生在 `_arm_vm_init` 返回之后、第二次 `_PE_init_platform` 之前的这 20 条调用里：
+
+```
+_patch_low_glo → _PE_consistent_debug_inherit → _serial_init
+→ _kernel_startup_initialize_upto → _kprintf → _PE_parse_boot_argn
+→ _serial_set_on_demand → _kern_feature_override → _switch_to_serial_console
+→ _PE_create_console → _PE_init_printf → _cpu_machine_idle_init → _PE_init_platform
+```
+
+补充观察：
+
+- 去掉 `serial=3`（只留 `-v`）后现象不变，所以不是“选错串口”，但 `_serial_init` 本身仍会执行
+- 试过在 `_kernel_startup_initialize_upto` 处 reset-before，出现“选 xnu 后约 1 秒重启、没到三色条”的异常，
+  与其它点行为不一致，**该点结论需要重验**（怀疑该补丁点不干净）
+- `panic_screen` 与复位探针共用同一段 padding，二者只能开一个
+
+下一步建议：从 `_serial_init`（reset-before）继续二分，它是最可疑的一步——这台机器没有引出 UART。

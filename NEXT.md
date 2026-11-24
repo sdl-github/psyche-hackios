@@ -881,3 +881,23 @@ Undefined symbols for architecture arm64:
 已恢复为可启动配置（`CONFIG_XNU_NATIVE_UFS` 关闭、`kernel_args = []`），但保留了两件以后
 有用的东西：`dts/psyche.dtsi` 里启用的 UFS 节点（`unixnu,adt-name = "ufsmemhc"`、
 `qcom,qcom,qcom,sm8550-ufshc` compatible、删掉 `interrupts`）和 porting.toml storage 区的结论。
+
+### 12.16 UFS 寄存器探针：控制器仍在固件初始化的状态
+
+板级补丁 `patches/xnu/ufs-register-probe.patch` 在 `bsd_init()` 开头只读地映射
+UFS host（`0x1d84000 + 0x3000`）和 GCC 的 UFS 分支（`0x177000 + 0x1000`），打印：
+
+```
+PSYCHE-UFS ver=00000500 cap=0000000159f7031F
+PSYCHE-UFS hcs=0000010F hce=1 utrlba=9a414000 utrldbr=00000000
+PSYCHE-UFS gcc phy_gdcsr=f822f000 ufs_axi=00000001 aggr=00000000
+```
+
+`HCS=0x10F` 说明 **DP（设备在位）、UTRLRDY（请求队列就绪）、UCRDY（UIC 就绪）、
+UPMS（链路已上电）** 全为 1，`HCE=1`，门铃为 0：固件把控制器和链路都留在可用状态，
+和 NativeUfs 文档里"adopt the firmware's controller and link state"的前提一致。
+`UTRLBA=0x9a414000` 是固件留下的请求队列物理地址（低位 0，列表未武装），
+GCC 侧 `ufs_axi` 分支已使能、PHY GDSCR 已供电。
+
+坑：映射 GCC 必须从 `0x177000` 起（UFS 分支在 `+0x77000`）；第一次按 `0x100000`
+映射只拿到 4 KiB，读 `+0x77004` 立刻 data abort。

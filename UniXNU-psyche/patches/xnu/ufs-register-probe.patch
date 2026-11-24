@@ -1,0 +1,57 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -563,6 +563,44 @@
+ }
+ #endif
+ 
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
++/*
++ * psyche: read the UFS controller the loader left behind.
++ *
++ * The root volume lives on UFS. The pinned NativeUfs component cannot be
++ * linked on this UniXNU snapshot (its IOBlockStorageDevice bindings need the
++ * macOS storage-ABI tooling), so this is the first hardware step of the
++ * storage milestone: prove that the GCC and host registers are reachable and
++ * record the state carried over from the firmware.
++ */
++static void
++psyche_ufs_probe(void)
++{
++	vm_offset_t hc, gcc;
++	unsigned long long cap;
++
++	hc = ml_io_map(0x01d84000, 0x3000);
++	/* The UFS branch of the GCC lives at +0x77000, so map that window. */
++	gcc = ml_io_map(0x00177000, 0x1000);
++	if (hc == 0 || gcc == 0) {
++		printf("PSYCHE-UFS map failed hc=%lx gcc=%lx\n",
++		    (unsigned long)hc, (unsigned long)gcc);
++		return;
++	}
++	cap = ((unsigned long long)*(volatile uint32_t *)(hc + 0x04) << 32)
++	    | *(volatile uint32_t *)hc;
++	printf("PSYCHE-UFS ver=%08x cap=%016llx\n",
++	    *(volatile uint32_t *)(hc + 0x08), cap);
++	printf("PSYCHE-UFS hcs=%08x hce=%x utrlba=%08x utrldbr=%08x\n",
++	    *(volatile uint32_t *)(hc + 0x30), *(volatile uint32_t *)(hc + 0x34),
++	    *(volatile uint32_t *)(hc + 0x50), *(volatile uint32_t *)(hc + 0x58));
++	printf("PSYCHE-UFS gcc phy_gdscr=%08x ufs_axi=%08x aggr=%08x\n",
++	    *(volatile uint32_t *)(gcc + 0x04),
++	    *(volatile uint32_t *)(gcc + 0x18),
++	    *(volatile uint32_t *)(gcc + 0xe4));
++}
++
+ void
+ bsd_init(void)
+ {
+@@ -579,6 +617,9 @@
+ #if (DEVELOPMENT || DEBUG)
+ 	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
+ #endif
++
++	/* Board: report the UFS host the loader handed over (read-only). */
++	psyche_ufs_probe();
+ 
+ #define DEBUG_BSDINIT 0
+ 

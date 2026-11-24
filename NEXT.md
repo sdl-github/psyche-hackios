@@ -700,3 +700,32 @@ prelink 内核越过了 `OSMetaClass::postModLoad`（IOKit 初始化），进入
 下一步建议：从 kernelcache 里定位这条字符串的引用（ADRP/ADD xref），反汇编
 `AppleARMCPU` 的校验分支，确认它到底比对哪些属性/数量；再决定是补 ADT 字段
 （例如 `cpu-id`）还是改拓扑。
+
+### 12.9 AppleARMCPU 的校验条件（已反出字符串，待逐条对照）
+
+从 prelink 后的 `kernel.macho` 里翻出同一函数附近的字符串，`_validateConfiguration()` 检查：
+
+```
+/cpus 必须存在
+max-cpus                长度必须是 4 字节
+Max CPU count is zero
+Actual CPU count (%d) greater than max (%d)
+CPU doesn't use AIC IPI's but function-ipi_dispatch defined
+CPU doesn't use AIC IPI's but function-ipi_dispatch_other defined
+cpu-id                  每个 CPU，长度必须是 4 字节
+Length for CPU ordinal %d '%s' property is %d should be 0x%lx
+```
+
+已做：`devicetree.py` 现在给 `/cpus` 写 4 字节 `max-cpus`，给每个 CPU 写 4 字节
+`cpu-id`（ADT 里已确认 9 处）。仍然报同一条 `CPU configuration in device tree is invalid`。
+
+观察：panic 之前那些 `***` 详细原因会被 panic 输出顶出 24 行控制台，色条也会盖住顶部，
+所以看不到具体是哪一项；关掉 entry probe 又没有 panic 文本了。
+
+下一步（二选一）：
+
+1. 反汇编 `AppleARMCPU::_validateConfiguration()`，把分支和属性逐条对上
+   （字符串 "bool AppleARMCPU::_validateConfiguration()" 就在
+   `kernel.macho` 的 `0x1167f7f` 附近）
+2. 对照一个已跑通的端口（alioth）发布的 DT：它的 `/cpus` 里 `max-cpus`、`cpu-id`、
+   `cluster-type` 的具体取值都是什么

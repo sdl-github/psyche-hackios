@@ -388,7 +388,9 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
         properties = [('reg', struct.pack('<I', values[0][0])),
                       ('state', b'running\0' if not cpu_nodes else b'waiting\0'), ('device_type', b'cpu\0'),
                       ('compatible', entry.properties['compatible']),
-                      ('timebase-frequency', struct.pack('<I', cpus.scalar('timebase-frequency')))]
+                      ('timebase-frequency', struct.pack('<I', cpus.scalar('timebase-frequency'))),
+                      # AppleARMCPU::_validateConfiguration requires a 4-byte cpu-id per CPU.
+                      ('cpu-id', struct.pack('<I', len(cpu_nodes)))]
         if 'unixnu,cluster-type' in entry.properties:
             # XNU reads the cluster type as an integer character: 'E' or 'P'.
             kind = entry.strings('unixnu,cluster-type')
@@ -398,7 +400,8 @@ def generate(dtb, config, *, unique_chip_id=None, data=False, trust=False, addon
         cpu_nodes.append(node(f'cpu{len(cpu_nodes)}', properties))
     if not cpu_nodes:
         raise Error('Hardware DTS requires an enabled boot CPU')
-    children.append(node('cpus', children=cpu_nodes))
+    # AppleARMCPU reads /cpus/max-cpus (4 bytes) and refuses a larger CPU count.
+    children.append(node('cpus', [('max-cpus', struct.pack('<I', len(cpu_nodes)))], cpu_nodes))
     psci = next((entry for entry in root.children if entry.name == 'psci'), None)
     if len(cpu_nodes) > 1:
         if psci is None or psci.strings('method') not in (['smc'], ['hvc']):

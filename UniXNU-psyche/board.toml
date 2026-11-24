@@ -43,6 +43,8 @@ DEVICE_MODEL = "psyche"
 ENABLE_SECUREBOOT = "0"
 
 [payload]
+# Entry probe: panic screen so a kernel panic is readable on the panel. The
+# bars it draws cover the top lines; turn it off when the reason matters more.
 panic_screen = true
 volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition

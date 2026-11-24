@@ -3,24 +3,34 @@
 > 交接文档。回家后只需要告诉我一件事：**uefi-psyche 构建树的路径**（见 §3）。
 > 其余命令都已验证过，可直接照抄。
 
-状态时间点：`3b9eb1c`（2026-11-23）
+状态时间点：`59ea692`（2026-11-24）
 
 ---
 
 ## 1. 现在走到哪了
 
-**Stage 1（UEFI）已在真机验证通过。**
+**Stage 1–5 全部在真机验证通过，Stage 6 进行中。**
 
-- `boot_b` 刷入 UniXNU 打包的镜像后，设备离开 fastboot，SEC/PEI/DXE 全部运行；
-- 面板输出 `Project Silicium for Xiaomi 12X` 和 tzapps/PIL 保留区信息；
-- 打印完这几行**停住不动**：BDS 找不到可启动项（`uefiplatLA.cfg` 的
-  `DefaultBDSBootApp = LinuxLoader`，而 FD 里没有 UniXNU / 没有 payload 卷）。
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| 1. UEFI | ✅ | `boot_b` 刷入后 SEC/PEI/DXE 全部运行，面板出 Silicium 横幅 |
+| 2. UniXNU 菜单 | ✅ | 固件卷由 `scripts/make-firmware.py` 从 `uefi-sheng` 构建，菜单可见 |
+| 3. Payload | ✅ | payload 走 **vendor_boot** ramdisk 交付（见 §11） |
+| 4. DarwinBoot | ✅ | 校验 kernel/ADT 后退出 boot services（绿条） |
+| 5. 内核 | ✅ | MMU、平台专家、IOKit、Apple 平台 kext、**BSD 初始化**都过了 |
+| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；UFS 已能读寄存器（§12.16），块设备发布仍缺工具链（§12.15） |
 
-**Stage 2（UniXNU 菜单）已达成**（2026-11-23）。固件卷现在由
-`scripts/make-firmware.py` 从公开的 `uefi-sheng` 构建，内含 `UniXNU`、
-`UniXNUDxe` 和 `DarwinBoot`，设备刷入 `boot_b` 后面板上出现 UniXNU 菜单。
-卷里还没有 payload，所以菜单里没有可启动项。当时的纯 SiliciumPkg FD
-（只有 `SimpleFbDxe`/`RamManagerDxe`/`SmBiosTableDxe`/`UFPLoader`）已不再使用。
+内核这一段的日志现在直接在**面板上**（`console_write` 钩子，§12.11），panic 时还会把
+msgbuf 尾部画出来（§12.12），不再需要靠猜。最近一次成功启动的末尾是：
+
+```
+MAC Framework successfully initialized
+com.apple.filesystems.apfs load succeeded
+waiting on <dict ... IOProviderClass=IOMedia ... Content=Apple_IFS ...>
+```
+
+也就是「只差一个块设备」。UFS 的寄存器/链路状态已经读出来了（§12.16），
+但 UIC 命令需要自己初始化控制器才能执行（§12.21）。
 
 ---
 
@@ -160,13 +170,13 @@ fastboot --set-active=a     # 会把 retry-count 复位成 7、unbootable 置 no
 
 ## 6. 之后的阶段（对应 `docs/porting/bring-up.md`）
 
-| 阶段 | 目标 | 现在缺什么 |
+| 阶段 | 目标 | 状态 |
 |---|---|---|
-| 2. UniXNU | 菜单出现，配置被解析 | 本次要做的：FD 里加 `UniXNUPkg` |
-| 3. Payload | 读到 `unixnu.toml` 和 payload 文件 | payload 镜像：kernel、ADT、trust cache、ramdisk |
-| 4. DarwinBoot | 校验 kernel/ADT/trust cache 并退出 boot services | 内核 + trust cache |
-| 5. Kernel entry | XNU 打印版本、平台专家匹配 ADT | 有效的 `unique-chip-id`、可用内核 |
-| 6. Storage/root | userdata 上挂 OS/SystemOS | IPSW + Data seed |
+| 2. UniXNU | 菜单出现，配置被解析 | ✅ |
+| 3. Payload | 读到 `unixnu.toml` 和 payload 文件 | ✅（vendor_boot ramdisk 交付） |
+| 4. DarwinBoot | 校验 kernel/ADT 并退出 boot services | ✅ |
+| 5. Kernel entry | XNU 打印版本、平台专家匹配 ADT | ✅（MMU / 平台专家 / IOKit / BSD 初始化） |
+| 6. Storage/root | userdata 上挂 OS/SystemOS | 🟡 UFS 寄存器可读；块设备需 storage-ABI 工具链或自写初始化 |
 
 顺带待办：
 
@@ -179,11 +189,16 @@ fastboot --set-active=a     # 会把 retry-count 复位成 7、unbootable 置 no
 
 ## 7. 提交记录
 
+提交历史以 `git log --oneline` 为准，这里不再维护副本。开头的三个里程碑是：
+
 ```
-3b9eb1c docs(porting): record the device boot evidence for the firmware area
-e19b382 feat(psyche): boot the firmware on the device and fix the device tree
 58d8be5 Initial commit
+e19b382 feat(psyche): boot the firmware on the device and fix the device tree
+3b9eb1c docs(porting): record the device boot evidence for the firmware area
 ```
+
+之后每一轮的结论都写进本文档对应小节，并在 `porting.toml` 的对应区留证据（`revision`
+指向真实提交）。检查命令：
 
 `python3 UniXNU/scripts/porting-record.py check --device ../UniXNU-psyche`
 → `psyche: 13 structured areas checked`
@@ -191,6 +206,9 @@ e19b382 feat(psyche): boot the firmware on the device and fix the device tree
 ---
 
 ## 8. 剩余待办
+
+> 这一节是最早的待办清单。已完成的部分见 §9–§12（payload 已交付、内核已进 BSD），
+> 下面保留未完成项，新的结论都写在对应小节里。
 
 ### A. 主机侧即可，无外部依赖
 
@@ -402,7 +420,11 @@ macOS 本机还要装：`dtc`（`make NO_YAML=1 NO_PYTHON=1 dtc`）、`llvm-objc
 
 ---
 
-## 12. 2026-11-24：payload 经 vendor_boot 交付，内核跑过 MMU 前的入口
+## 12. 2026-11-24：payload 经 vendor_boot 交付，内核一路跑到 BSD 初始化
+
+> 这一节从「payload 交付」一直记到「UFS 探针」，小节按时间顺序排列：
+> §12.1–12.6 payload 与内核早期、§12.7–12.10 kalloc 与 AppleARMCPU、§12.11–12.12 面板日志、
+> §12.13–12.14 BSD 初始化与 UFS 集成、§12.15–12.21 UFS 寄存器与 UIC。
 
 ### 结论
 
@@ -461,6 +483,10 @@ ramdisk。** 我们最初把 payload 放进 `boot.img`，驱动读到的内存�
 ---
 
 ## 13. 持久化内核日志（方案）
+
+> 2026-11-24 更新：**面板上的内核日志已经可用**（§12.11，`console_write` 钩子 + 帧缓冲终端），
+> 而且 panic 时会把 msgbuf 尾部画出来（§12.12）。所以「看不到内核日志」这一条已经解决；
+> 本节剩下的目标是**跨重启**保留日志（崩溃后重新起机还能读），仍然没有做。
 
 目标：内核把日志写进 UFS 预留区，下次启动后从一个 reader 环境取出来解码。
 这是 sheng 的做法（`BootLog.c` + NativeUfs 的 log window + `read-sheng-log.py`）。

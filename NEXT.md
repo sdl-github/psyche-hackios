@@ -970,3 +970,26 @@ if (intr_status & UIC_COMMAND_COMPL) {
    写 `IS` 的 W1C 清不掉它才是后面命令全 `rc=5` 的原因
 2. 我们只在完成后读了 ARG2/ARG3。下一步在失败路径把 **ARG1/ARG2/ARG3 与 IS/HCS/UECPA/UECDA**
    全打出来，并试「轮询 HCS bit8 清零」而不是只清 IS
+
+### 12.20 UIC 命令根本没被执行（UCCS 卡住）
+
+把确认路径打出来后，现象很干净：
+
+```
+PSYCHE-UFS uic tx1 is 400->0 hcs 10f->10f     ← IS 的 bit10 能清掉
+PSYCHE-UFS uic tx1 spins=0                    ← 发命令后“完成”立即置位，0 次轮询
+PSYCHE-UFS uic tx1 arg 158 0 0                ← ARG1/2/3 原样不动，控制器没写回任何东西
+PSYCHE-UFS uic tx1 is=400 hcs=10f             ← 完成位又置上，HCS 的 bit8 一直不掉
+（tx2 完全相同）
+```
+
+结论：**DME_GET 没有被执行**。`IS` 的 UIC 完成位在写入 `UICCMD` 的瞬间就置位，
+`ARG2`（结果码）/`ARG3`（值）都不写回；`HCS` 的 `bit8`（UCCS 镜像）从开机起一直是 1，
+写 `IS` 的 W1C 清不掉它。和 12.19 里「第一条 rc=0、后面 rc=5」是同一件事的不同表现：
+`ARG2` 保持 0 就会被读成「成功」。
+
+下一步要在**问属性之前**把 UIC 的残留状态处理掉，候选动作（按风险排序）：
+
+1. 清 `HCE`（0x34）→ 等 → 重新置 `HCE` → 再看 `HCS.UCCS` 是否掉（规范里 HCE 的下降沿会复位 UIC 状态机）
+2. 若仍不掉：按规范做一次 `DME_LINKSTARTUP`（UICCMD 0x16），成功后再读 PA 属性
+3. 不要再把「`ARG2`=0」当成功：要求 `HCS.UCCS` 在命令期间有 0→1 的跳变，否则判失败

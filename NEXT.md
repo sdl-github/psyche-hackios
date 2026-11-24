@@ -916,3 +916,28 @@ GCC 侧 `ufs_axi` 分支已使能、PHY GDSCR 已供电。
   （Linux 是发命令前等 `UCMDARG2` 完成位清零、发命令后轮询 `IS` 的 UIC 完成位，再清一次）
 
 `VER=0x00000300`（UFSHCI 3.0），`CAP=0x159F7031F`，`HCE=1`，`UTRLBA=0x9a414000` 不变。
+
+### 12.18 UIC 时理顺了，属性还没读出来
+
+改成「等完成位清零 → 发命令 → 轮询置位 → 读 ARG2/ARG3 → 再清」后：
+
+```
+PSYCHE-UFS uic idle=0
+PSYCHE-UFS uic txgear=0 rc=0        ← 命令成功，值是 0
+PSYCHE-UFS uic rxgear failed rc=5   ← UIC 结果码 5 = parameter error
+PSYCHE-UFS uic hsser failed rc=5
+PSYCHE-UFS uic pwrmode failed rc=5
+PSYCHE-UFS uic lanes failed rc=5
+```
+
+也就是：**完成位与清除时序是对的**（idle=0，第一条命令 rc=0），但
+
+1. `PA_TxGear(0x158)` 回 0（期望 5）——链路可能没真正建立，或这个属性要用别的编码/命令
+2. 之后连续三条都是 `rc=5`（UIC parameter error），说明第一条命令之后 UIC 进入了不接受新命令的状态，
+   或者参数编码对这组属性确实不对
+
+下一步（本轮未做）：
+
+- 失败时把 `IS`（0x20）与 `UECPA/UECDA`（0x38/0x3c）一起打出来，看有没有错误位
+- 试 `DME_PEER_GET`（UICCMD 0x02）与不同 GenSelector
+- 若链路确实没起来，需要先做 UIC 的 DME_LINKSTARTUP（0x16）而不是直接读属性

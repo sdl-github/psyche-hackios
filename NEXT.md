@@ -440,3 +440,20 @@ ramdisk。** 我们最初把 payload 放进 `boot.img`，驱动读到的内存�
 用 `[payload] entry_probe_reset_delay = 6` 判定 MMU 是否真的开启（延迟后主动复位，
 重启说明过了 MMU）；然后是早期内核启动检查点（平台专家、ADT、CPU/中断）。
 再往后需要 trust cache 和 Data seed 才能谈到 userland。
+
+### 12.1 MMU 之后的进度（同日续）
+
+用 `entry_probe_reset_delay = 6` 验证：三色条之后约 **6 秒**设备自己复位
+（PSCI），说明内核完成了 **MMU 使能**，探针的 stage 3 执行到了。
+
+换成只带 panic screen（不带复位）再启动：三色条之后**没有 panic 文字**，内核挂住。
+所以问题已经从“入口/MMU”推进到“MMU 开启后的早期启动”，而这一段目前**没有任何可读输出**。
+
+### 下一步的两条路
+
+1. **串口**：手机 USB-C 的 SBU 脚可以引出 UART（需要专用线），内核参数里已有 `serial=3`
+2. **持久化内核日志**（sheng 的做法）：`log=1` 时内核把日志写进 UFS 预留区，
+   再用 reader 导出。文档见 `docs/porting/log-capture.md#persistent-logs`；
+   需要内核侧的 writer 补丁和一块预留日志区域
+
+两条都比前面的调试成本高，建议先把当前状态定下来，选一条再推进。

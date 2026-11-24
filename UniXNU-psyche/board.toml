@@ -45,9 +45,7 @@ ENABLE_SECUREBOOT = "0"
 [payload]
 # Entry probe: paint the blue/magenta handoff bars and the panic screen so the
 # kernel's first steps are visible without a serial console.
-# panic_screen does not fit the kernel padding alongside the reset probe.
-# Reset six seconds after the MMU is enabled: a reboot proves the kernel got past it.
-entry_probe_reset_delay = 6
+panic_screen = true
 volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition
 loader = "firmware"

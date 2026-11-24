@@ -854,3 +854,30 @@ IOMedia 原始符号做绑定），不过不写它也能链接通过。
 
 下一步：把 UFS 节点导出进 ADT（`unixnu,adt-name`、reg、interrupts、clocks、PHY），再决定用
 `qcom,kona-ufshc` 兼容串匹配还是补 `NativeUfsRoot` 匹配类，让 `native-ufs-probe=10` 能跑起来。
+
+### 12.15 UFS：本快照的链接墙（暂缓）
+
+把 `CONFIG_XNU_NATIVE_UFS=y` 真正喂给构建（注意：要跑 `./unixnu defconfig psyche_defconfig`
+让 `out/<device>/<os>/<config>/.config` 更新，只改 `configs/psyche_defconfig` 不生效），
+链接就停在：
+
+```
+Undefined symbols for architecture arm64:
+  __ZN20IOBlockStorageDevice10gMetaClassE ...        (11 个 IOBlockStorageDevice 符号)
+  "_boot_progress_poll"
+  "_verified_root_key", "_verified_root_policies", "_verified_root_policy_count"
+  "_vr_open", "_vr_open_header", "_vr_verify_block", "_vr_xnu_crypto"
+```
+
+也就是缺三样：
+
+1. **storage bindings** —— `scripts/build-storage-bindings.py`（alioth 用它把
+   `IOBlockStorageDevice`/`IOMedia` 的原始符号绑到绝对地址），本快照没有这个脚本
+2. **VerifiedRoot kit** —— `_vr_*` / `_verified_root_*`
+3. **BootProgress** —— `_boot_progress_poll`（本快照也没有 BootProgress 组件）
+
+这正是 `docs/.vitepress/device-records/cmi.toml` 里记录过的同一个墙（cmi 也是一台 SM8250）。
+
+已恢复为可启动配置（`CONFIG_XNU_NATIVE_UFS` 关闭、`kernel_args = []`），但保留了两件以后
+有用的东西：`dts/psyche.dtsi` 里启用的 UFS 节点（`unixnu,adt-name = "ufsmemhc"`、
+`qcom,qcom,qcom,sm8550-ufshc` compatible、删掉 `interrupts`）和 porting.toml storage 区的结论。

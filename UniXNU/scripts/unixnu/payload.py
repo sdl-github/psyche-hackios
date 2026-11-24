@@ -105,7 +105,9 @@ def write_volume(stage, image, label, size_mib):
         run(['mformat', '-C', '-F', '-T', str(sectors), '-v', label, '-N', '53484e47', '-i', candidate, '::'], env=env, capture=True)
         try:
             for entry in sorted(stage.iterdir()):
-                run(['mcopy', '-i', candidate, '-s', '-Q', '-m', entry, '::/'], env=env, capture=True)
+                # -m (keep the source mtime) makes mtools skip large files whose mtime is
+                # the FAT epoch, so the kernel would silently never reach the volume.
+                run(['mcopy', '-i', candidate, '-s', '-Q', entry, '::/'], env=env, capture=True)
         except Error as error:
             raise Error(f'cannot populate the {size_mib} MiB payload FAT volume; previous image retained: {error}') from error
         candidate.replace(image)

@@ -592,3 +592,21 @@ ___bzero(...)
 2. 对照 ADT/DT 里 `video` 相关的值，确认物理范围在内存表里是可访问的
 3. 临时让 DarwinBoot 不传 framebuffer（`PE_state.video = NULL`），跳过这次映射，
    看内核能否继续——代价是暂时没有屏幕输出
+
+### 12.5 根因：BCM2837 的固定 panic 日志地址
+
+定位到 `PE_create_console` 内部后，源码给出答案：
+
+- arm64 基线是按 **BCM2837（树莓派）** 的机器配置编的，其头文件写着
+  `PLATFORM_PANIC_LOG_PADDR 0x3c0fc000`（树莓派外设地址）、`SIZE 16384`
+- `check_for_panic_log()` 于是调用 `ml_io_map_wcomb(0x3c0fc000, 16 KiB)`
+- 这块 SoC 的 DRAM 从 `0x80000000` 开始，`0x3c0fc000` 不是 RAM → 映射时挂住
+
+仓库里已有 `patches/xnu/native-dt-panic-region.patch`，把这段改成可配置：
+定义了 `XNU_DT_PANIC_REGION=1` 就走 Device Tree 的 `pram` 节点；本板 DT 没有
+`pram`，于是直接 early return，不再映射那个地址。
+
+**验证**：用 `scripts/make-kernel.sh`（内部导出 `XNU_DT_PANIC_REGION=1`）重编内核后，
+探针在 `_cpu_machine_idle_init` 之前立刻复位 —— 越过 `PE_create_console` 了。
+
+以后所有内核构建都必须走 `scripts/make-kernel.sh`，否则会退回树莓派地址。

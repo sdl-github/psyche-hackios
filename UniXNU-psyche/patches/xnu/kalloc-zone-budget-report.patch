@@ -1,9 +1,0 @@
---- a/osfmk/kern/kalloc.c
-+++ b/osfmk/kern/kalloc.c
-@@ -1778,3 +1778,6 @@
- 		zone_carry = 0;
-+		if (n_zones_sig + n_zones_type + 1 > 32) {
-+			panic("kalloc-type: class %u size %lu sig %u type %u", (unsigned)i, (unsigned long)z_size, (unsigned)n_zones_sig, (unsigned)n_zones_type);
-+		}
- 		assert(n_zones_sig + n_zones_type + 1 <= 32);
- 		zone_t kt_zones_for_size[32] = {};

@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,41 @@
+@@ -563,6 +563,99 @@
  }
  #endif
  
@@ -9,32 +9,90 @@
 +extern void *IOMalloc(vm_size_t size);
 +extern void IOFree(void *address, vm_size_t size);
 +
-+/* psyche: is the link parked in power-down? HCS[10:8] is UPMCRS. */
++/*
++ * psyche: first SCSI READ(10) of LUN 0 block 0 through the taken-over queue.
++ * UTRD 32 bytes at the request-list base, UCD (COMMAND UPIU + PRDT) at +0x800,
++ * data at +0xe00, all inside one wired page.
++ */
++static void
++flush_line(void *p, unsigned bytes)
++{
++	uintptr_t a = (uintptr_t)p & ~(uintptr_t)63;
++
++	for (; bytes; bytes -= 64, a += 64) {
++		__asm__ volatile ("dc civac, %0" :: "r" ((void *)a) : "memory");
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc, pa; void *page; volatile uint32_t *r; int i;
-+	uint32_t hcs;
++	vm_offset_t hc, pa; void *page; volatile uint32_t *r;
++	uint32_t *utrd; uint8_t *ucd, *data; uint64_t ucd_pa;
++	int i, done = 0;
 +
 +	hc = ml_io_map(0x01d84000, 0x3000);
 +	if (!hc) { printf("PSYCHE-UFS map failed\n"); return; }
 +	r = (volatile uint32_t *)hc;
 +	page = IOMalloc(0x4000);
 +	if (!page) { printf("PSYCHE-UFS iomalloc failed\n"); return; }
-+	pa = ml_vtophys((vm_offset_t)page); bzero(page, 0x4000);
++	pa = ml_vtophys((vm_offset_t)page);
++	bzero(page, 0x4000);
++	utrd = (uint32_t *)page;                 /* request list base */
++	ucd  = (uint8_t *)page + 0x800;
++	data = (uint8_t *)page + 0xe00;
++	ucd_pa = (uint64_t)pa + 0x800;
++
++	/* read */
 +	r[0x24/4] = 0; r[0x60/4] = 0;
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	for (i = 0; i < 200000; i++) if (!(r[0x60/4] & 1)) break;
 +	r[0x50/4] = (uint32_t)pa; r[0x54/4] = (uint32_t)((unsigned long long)pa >> 32);
 +	__asm__ volatile ("dsb sy" ::: "memory");
-+	r[0x20/4] = r[0x20/4]; r[0x60/4] = 1;
++	r[0x20/4] = r[0x20/4];
++	printf("PSYCHE-UFS base pa=%llx\n", (unsigned long long)pa);
++
++	/* UCD: COMMAND UPIU, read, LUN 0, tag 1, READ(10) lba 0 one block */
++	ucd[0] = 0x01; ucd[1] = 0x40; ucd[2] = 0; ucd[3] = 1;
++	ucd[16] = 0x28; ucd[17] = 0;
++	ucd[20] = 0; ucd[21] = 0; ucd[22] = 0; ucd[23] = 0;
++	ucd[24] = 1; ucd[25] = 0;
++	/* PRDT at ucd + 1024 */
++	{
++		uint32_t *p = (uint32_t *)(ucd + 1024);
++		uint64_t dpa = (uint64_t)pa + 0xe00;
++		p[0] = (uint32_t)dpa; p[1] = (uint32_t)(dpa >> 32);
++		p[2] = 0; p[3] = 512 - 1;
++	}
++	/* UTRD */
++	utrd[0] = 0x10000000U | (2U << 25) | (1U << 24);
++	utrd[2] = 0x0fU;
++	utrd[4] = (uint32_t)ucd_pa; utrd[5] = (uint32_t)(ucd_pa >> 32);
++	utrd[6] = (512U / 4) | ((512U / 4) << 16);
++	utrd[7] = 1U | ((1024U / 4) << 16);
++	flush_line(page, 0x1000);
++
++	/* run the queue and submit slot 0 */
++	r[0x60/4] = 1;
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	for (i = 0; i < 4000000; i++)
 +		if ((r[0x60/4] & 1) && ((r[0x30/4] & 3) == 3)) break;
-+	hcs = r[0x30/4];
-+	printf("PSYCHE-UFS ready hcs=%x upmcrs=%u\n", hcs, (hcs >> 8) & 7);
-+	printf("PSYCHE-UFS is=%08x uecpa=%08x uecda=%08x\n",
-+	    r[0x20/4], r[0x38/4], r[0x3c/4]);
++	r[0x58/4] = 1;                           /* UTRLDBR: slot 0 */
++	for (i = 0; i < 4000000; i++) {
++		if (r[0x20/4] & 1) { done = 1; break; }
++	}
++	printf("PSYCHE-UFS cmd done=%d i=%d is=%x\n", done, i, r[0x20/4]);
++	r[0x20/4] = 1;
++	__asm__ volatile ("dc ivac, %0" :: "r" (data) : "memory");
++	__asm__ volatile ("dsb sy" ::: "memory");
++	printf("PSYCHE-UFS ocs=%u\n", utrd[2] & 0xff);
++	printf("PSYCHE-UFS rsp %08x %08x %08x %08x\n",
++	    *(uint32_t *)(ucd + 512), *(uint32_t *)(ucd + 516),
++	    *(uint32_t *)(ucd + 520), *(uint32_t *)(ucd + 524));
++	printf("PSYCHE-UFS data %08x %08x %08x %08x\n",
++	    *(uint32_t *)data, *(uint32_t *)(data + 4),
++	    *(uint32_t *)(data + 8), *(uint32_t *)(data + 12));
 +	IOFree(page, 0x4000);
 +	printf("PSYCHE-UFS probe done\n");
 +}
@@ -42,12 +100,12 @@
  void
  bsd_init(void)
  {
-@@ -579,6 +614,9 @@
+@@ -579,6 +672,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: is the UFS link parked in power-down? */
++	/* Board: first SCSI READ(10) of LUN 0 block 0. */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

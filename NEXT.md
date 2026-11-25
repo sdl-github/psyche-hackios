@@ -1233,3 +1233,33 @@ IS 写 1 确认；response UPIU 在 ucd + 512
 ```
 
 到这一步，第一次"读块 0"需要的信息已经齐了：接管（§12.24）+ UTRD/UCD/PRDT（本节）。
+
+### 12.28 第一条 SCSI READ(10) 成功 —— UFS 真的能读了
+
+按 §12.27 的配方实现（UTRD 在请求队列基址、UCD 在 +0x800、数据在 +0xe00，同一页）：
+
+```
+PSYCHE-UFS base pa=c4bf0000
+PSYCHE-UFS cmd done=1 i=154009 is=1
+PSYCHE-UFS ocs=0
+PSYCHE-UFS rsp 01000021 02010000 14000000 00000000
+PSYCHE-UFS data 00000000 00000000 00000000 00000000
+```
+
+解读：
+
+- `done=1`、`ocs=0` —— UTRD 正常完成（OCS=0 表示成功）
+- response UPIU：`byte0=0x01`（RESPONSE UPIU）、`byte4=0x00`（Response=Success）、
+  `byte5=0x00`（Status=GOOD） —— 设备明确接受了这条 READ(10)
+- 数据全 0 —— **LBA 0 的 512 字节是 GPT 保护性 MBR**，前 0x1BE 字节本来就是 0，
+  分区表项在偏移 0x1BE（应为 type 0xEE）
+
+也就是说：**UFS 的块读通路已经打通**（接管请求队列 → 提交 UTRD → 门铃 → 完成 →
+读回 DMA 数据）。这也解释了 §12.25 的疑惑：DME 读链路参数和真正的设备 I/O 是两条路，
+链路属性值为 0 不影响块读写。
+
+下一步（都很小）：
+
+1. 读 LBA 0 的偏移 0x1BE 看有没有 `0xEE` 分区项；读 LBA 1 看 `EFI PART`
+2. 用同样的 UTRD 发 **READ CAPACITY(10)**（CDB `0x25`）拿 LUN 0 容量
+3. 解析 GPT 找 userdata 分区，再逐步走向"发布 IOMedia"

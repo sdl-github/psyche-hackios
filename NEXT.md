@@ -1263,3 +1263,30 @@ PSYCHE-UFS data 00000000 00000000 00000000 00000000
 1. 读 LBA 0 的偏移 0x1BE 看有没有 `0xEE` 分区项；读 LBA 1 看 `EFI PART`
 2. 用同样的 UTRD 发 **READ CAPACITY(10)**（CDB `0x25`）拿 LUN 0 容量
 3. 解析 GPT 找 userdata 分区，再逐步走向"发布 IOMedia"
+
+### 12.29 修正：命令完成不等于数据落地
+
+读 LBA 0 和 LBA 1：
+
+```
+PSYCHE-UFS lba0 ocs=0 mbr=00000000 00000000 00000000 00000000
+PSYCHE-UFS lba1 ocs=0 sig=00000000 00000000
+```
+
+`ocs=0` 且 RESPONSE UPIU 是 Success/GOOD，但 **LBA 1 必须是 `EFI PART`**，读回却是 0。
+所以 §12.28 里"块读打通"的结论**下早了**：完成路径（提交 UTRD、门铃、IS 完成、拿到
+RESPONSE UPIU）确实通了，但**数据没有落到我们的缓冲区**。
+
+要查的（按可能性排序）：
+
+1. **cache 维护**：非一致性流上，设备写到物理内存后我们必须 `dc ivac` 覆盖整个 512 字节
+   （现在只对 `data` 指针做了一条 `dc ivac`，也就是 64 字节；读的是前 16 字节应该够，
+   但如果写回的是脏零行，需要先 `civac` 再读）
+2. **PRDT 地址/长度编码**：`[addr_lo, addr_hi, 0, bytes-1]` 且 `words[7] = entries | (256<<16)`；
+   要对照 `RootCommands.h` 再核一遍（尤其 `kPrdtOffset` 的定义与 UCD 长度）
+3. **数据方向位**：`words[0]` 的 `direction << 25`（2 = 设备→主机）是否与控制器一致
+4. **LUN**：也许 GPT 不在 LUN 0（`userdata` 可能在别的 LUN）
+5. **residual**：RESPONSE UPIU 的 residual 字段要按字节解出来看是不是 512
+
+下次先把 residual 与 `IS.UTRCS` 之后的 `utrd[2]` 完整打出来，再用 `civac` 整个 512 字节
+重新读一次。

@@ -38,6 +38,30 @@ PROBE_REPLACEMENT = '''  if (probe == 2) {
     return true;  // ''' + PROBE_MARK + '''
   }
 '''
+START_ANCHOR = '  native_ufs_probe_requested = probe != 0;\n'
+START_MARK = 'psyche: log start'
+START_INSERT = START_ANCHOR + '  IOLog ("NativeUfs: start probe=%u root=%u\\n", probe, rootMode);  // ' + START_MARK + '\n'
+GCC_OLD = """  uint32_t gdsc = read32 (gcc, GCC_UFS_PHY_GDSCR - 0x77000);
+  uint32_t axi = read32 (gcc, GCC_UFS_PHY_AXI_ENABLE - 0x77000);
+  uint32_t ahb = read32 (gcc, GCC_UFS_PHY_AHB_ENABLE - 0x77000);
+  uint32_t unipro = read32 (gcc, GCC_UFS_PHY_UNIPRO_CORE_ENABLE - 0x77000);
+  uint32_t txs = read32 (gcc, GCC_UFS_PHY_TX_SYMBOL0_ENABLE - 0x77000);
+  uint32_t rxs = read32 (gcc, GCC_UFS_PHY_RX_SYMBOL0_ENABLE - 0x77000);
+  uint32_t aux = read32 (gcc, GCC_UFS_PHY_PHY_AUX_ENABLE - 0x77000);
+  uint32_t memGdsc = read32 (memPhy, 0);
+  // GDSCR bit31 PWR_ON; CBCR bit31 CLK_OFF.
+  bool powered = (gdsc & 0x80000000U) != 0;
+  // Hardware 2026-10-17: AXI running, AHB enabled but CLK_OFF (bit31). With bit1 (HW gating)
+  // set the branch wakes on access, so enable bits, not CLK_OFF, gate the read-only probe.
+  bool busClocks = !(axi & 0x80000000U) && (ahb & 0x1U) && (axi & 0x1U);
+"""
+GCC_NEW = """  uint32_t gdsc = read32 (gcc, 4);  // psyche: only GDSCR; the SM8550 gate registers are not valid here
+  uint32_t axi = 0, ahb = 0, unipro = 0, txs = 0, rxs = 0, aux = 0;
+  uint32_t memGdsc = 0;
+  bool powered = true;
+  bool busClocks = true;
+"""
+GCC_MARK = 'psyche: only GDSCR'
 PANIC = 'panic ("NATIVE_UFS inspect\\n"'
 LOG = 'IOLog ("NATIVE_UFS inspect\\n"'
 MAP_ANCHOR = '''static uintptr_t mapPhys (uint64_t phys, uint64_t length, OSSharedPtr<IOMemoryMap> &keep)
@@ -70,6 +94,16 @@ def main():
         if text.count(PROBE_ANCHOR) != 1:
             raise SystemExit('NativeUfs: probe == 2 anchor not found')
         text = text.replace(PROBE_ANCHOR, PROBE_REPLACEMENT)
+        changed = True
+    if START_MARK not in text:
+        if text.count(START_ANCHOR) != 1:
+            raise SystemExit('NativeUfs: start anchor not found')
+        text = text.replace(START_ANCHOR, START_INSERT)
+        changed = True
+    if GCC_MARK not in text:
+        if text.count(GCC_OLD) != 1:
+            raise SystemExit('NativeUfs: GCC read block not found')
+        text = text.replace(GCC_OLD, GCC_NEW)
         changed = True
     if PANIC in text:
         text = text.replace(PANIC, LOG)

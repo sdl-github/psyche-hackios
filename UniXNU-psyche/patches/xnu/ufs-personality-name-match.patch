@@ -1,0 +1,10 @@
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -95,6 +95,7 @@
+ #if defined(XNU_NATIVE_UFS) && XNU_NATIVE_UFS
+     "   ,{"
+     "     'IOClass'         = NativeUfs;"
++    "     'IONameMatch'     = 'ufsmemhc';"
+     "     'IOProviderClass' = IOPlatformDevice;"
+     "     'IOProbeScore'    = 1000:32;"
+     "   }"

@@ -74,6 +74,37 @@ SMMU_NEW = '''  // psyche: streams 0xe0/0x4e0 are already in the bootloader's by
 '''
 SMMU_MARK = 'psyche: streams 0xe0/0x4e0'
 ROOT_PROBE_MARK = 'psyche_ufs_root_probe'
+DMA_PROBE_MARK = 'psyche_ufs_dma_probe'
+DMA_PROBE = '''
+
+extern "C" void
+psyche_ufs_dma_probe (void)
+{
+  OSSharedPtr<IOMemoryMap> hcMap;
+  uintptr_t hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, hcMap);
+  if (!hc) {
+    IOLog ("NATIVE_UFS dma: hc map failed\\n");
+    return;
+  }
+  IOLog ("NATIVE_UFS dma: hc=%p cap=%08x\\n", (void *) hc, read32 (hc, 0));
+  IOBufferMemoryDescriptor *dma = IOBufferMemoryDescriptor::inTaskWithOptions (
+      kernel_task,
+      static_cast<IOOptionBits> (kIODirectionInOut) |
+          static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
+          static_cast<IOOptionBits> (kIOMemoryMapperNone),
+      0x4000, 4096);
+  if (!dma) {
+    IOLog ("NATIVE_UFS dma: allocation failed\\n");
+    return;
+  }
+  IOByteCount contiguous = 0;
+  uint64_t phys = dma->getPhysicalSegment (0, &contiguous, kIOMemoryMapperNone);
+  IOLog ("NATIVE_UFS dma: phys=%llx contiguous=%llx length=%llx\\n",
+         (unsigned long long) phys, (unsigned long long) contiguous,
+         (unsigned long long) dma->getLength ());
+  dma->release ();
+}
+'''
 ROOT_PROBE = '''
 
 extern "C" void
@@ -156,6 +187,9 @@ def main():
         changed = True
     if ROOT_PROBE_MARK not in text:
         text += ROOT_PROBE
+        changed = True
+    if DMA_PROBE_MARK not in text:
+        text += DMA_PROBE
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

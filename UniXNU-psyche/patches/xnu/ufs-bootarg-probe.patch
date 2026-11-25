@@ -20,10 +20,10 @@
 +		psyche_ufs_inspect_now();
 +	}
 +
-+	/* Board: adopt the controller and read the flashed root layout. */
++	/* Board: allocate the UFS DMA region only; do not touch the queue yet. */
 +	{
-+		extern void psyche_ufs_root_probe(void);
-+		psyche_ufs_root_probe();
++		extern void psyche_ufs_dma_probe(void);
++		psyche_ufs_dma_probe();
 +	}
 +
  #define DEBUG_BSDINIT 0

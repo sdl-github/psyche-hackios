@@ -1173,3 +1173,26 @@ PSYCHE-UFS is=00000000 uecpa=00000000 uecda=00000000   ← 没有任何错误位
 
 结论：寄存器/UIC 层面能做的都做完了。下一步要么移植完整的设备初始化（UTRDM/SCSI），
 要么解决 storage-ABI 工具链让驱动整体链接。
+
+### 12.27 下一步所需的确切 UTRD 布局（从驱动抄好）
+
+`RootCommands.h` 里发起一条命令的最小配方（`hostIssue`）：
+
+```c
+/* 8 个 dword，32 字节，必须 32 字节对齐且在 DMA 可达的物理页上 */
+words[0] = 0x10000000 | (direction << 25) | (1U << 24);  /* direction: 2 = 设备→主机(读) */
+words[2] = 0x0f;
+words[4] = (uint32_t)ucd_phys;          /* UCD（命令描述符）物理地址 低 */
+words[5] = (uint32_t)(ucd_phys >> 32);  /*                             高 */
+words[6] = (512U >> 2) | ((kRspOffset >> 2) << 16);       /* response 512B，位于 UCD 内 kRspOffset */
+words[7] = entries | ((kPrdtOffset >> 2) << 16);          /* PRDT 条目数 + 偏移 */
+/* PRDT 每条 16 字节：addr_lo, addr_hi, 0, (bytes - 1) */
+/* 提交：写门铃 UTRLDBR(0x58) = slot 位；完成：IS(0x20) bit0(UTRCS)，写 1 确认 */
+```
+
+要读 LUN 0 的块 0，还需要 `kRspOffset`/`kPrdtOffset` 两个常量与 UCD 里 SCSI READ(10)
+的操作码布局（`RootCommands.h` 的 `hostWrite4k` / `hostRead` 一带）。这一段是纯代码搬运，
+不需要新的硬件知识——下次开一个完整会话直接实现即可。
+
+本轮到此为止：核寄存器、链路、命令通路都已经确认，剩下的是"组装一条真实 SCSI 命令"这件
+工程量明确的事。

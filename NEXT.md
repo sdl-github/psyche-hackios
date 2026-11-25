@@ -1682,3 +1682,30 @@ payload 的闸门。
 2. 按 SM8250 的实际 GCC 偏移替换 SM8550 的门控寄存器（`inspect` 已只读 GDSCR，
    `hostBringUp` 里还有一批 SM8550 偏移）
 3. 之后才是 root policy 与 SHNGROOT 窗口发布
+
+### 12.39 hostBringUp 不能一次性从 bsd_init 接管
+
+在 §12.38 的 inspect 之后，把 `hostBringUp` + `findRootLayout` 也挂到 `bsd_init`
+启动线程（`psyche_ufs_root_probe()`），并按 psyche 跳过 `smmuBypassStream(0x60)`
+（0xe0/0x4e0 已经是 bootloader 的 bypass 上下文，不能再去改 SMMU 表）。
+
+结果：整机在阶段日志出现前就复位进 fastboot；连 UEFI 菜单都不再出现。
+`hostBringUp` 里的阶段日志（controller map / DMA allocation / SMMU and request
+list / NOP OUT / power mode query / device wake / LUN ready）没有留下，说明
+复位发生在更早的位置（看门狗/panic），或者 ABL 的失败回退直接跳过了镜像。
+
+**恢复办法**（重要，记下来）：重新刷 `boot_b`（UEFI，`out/.../boot/boot.img`）
++ 原厂 `vendor_boot_b`，再启动，菜单就回来。ABL 在连续失败后会直接进 fastboot，
+单纯 `fastboot reboot` 或只刷 vendor_boot 不够。
+
+**下一步**：不要再一次调用完整 `hostBringUp`。按依赖拆成只读步骤，每步单独
+从 `bsd_init` 验证：
+
+1. 只做 `mapPhys(UFS_HC_BASE)` + 读 HCS/HCE/CAP（已验证过 inspect）
+2. 只做 DMA 缓冲分配 + 打印物理地址/连续性（不碰队列）
+3. 只做 `hostStopQueue`（停固件请求队列）+ 读回 UTRLRSR/HCS
+4. 只做请求队列接管（UTRLBA + UTRLRSR=1），不发出命令
+5. 再发一条 NOP OUT / READ(10)，确认数据路径
+6. 最后才 `findRootLayout` 与窗口发布
+
+每步失败时 `IOLog` 原因并返回，不 panic；这样面板能留下最后一步。

@@ -1,0 +1,27 @@
+{
+  "kernelcache_sha256": "f18b4df865405f2a287b84977d7aca745e056d656d9fc9df1662970ce2969de7",
+  "profile": "ipados-17.7.11-21H461",
+  "module": "com.apple.iokit.IOStorageFamily",
+  "class": "IOBlockStorageDevice",
+  "module_extents": {
+    "__TEXT": ["0xfffffff004283580", "0x1fd0"],
+    "__TEXT_EXEC": ["0xfffffff00496c000", "0x14358"],
+    "__DATA_CONST": ["0xfffffff005cb3200", "0x5c10"],
+    "__DATA": ["0xfffffff006add000", "0x3b1"]
+  },
+  "vtable": "0xfffffff005cb44c0",
+  "metaclass": "0xfffffff006add1d0",
+  "constructor": "0xfffffff00496ed98",
+  "destructor_d2": "0xfffffff00496edb8",
+  "destructor_d1": "0xfffffff00496edbc",
+  "destructor_d0": "0xfffffff00496edc0",
+  "methods": {
+    "init": { "slot": 21, "address": "0xfffffff00496ee30", "symbol": "__ZN20IOBlockStorageDevice4initEP12OSDictionary" },
+    "getProperty": { "slot": 33, "address": "0xfffffff00496ee88", "symbol": "__ZNK20IOBlockStorageDevice11getPropertyEPK8OSSymbol" },
+    "setProperties": { "slot": 44, "address": "0xfffffff00496ef38", "symbol": "__ZN20IOBlockStorageDevice13setPropertiesEP8OSObject" },
+    "requestIdle": { "slot": 185, "address": "0xfffffff00496f050", "symbol": "__ZN20IOBlockStorageDevice11requestIdleEv" },
+    "doUnmap": { "slot": 186, "address": "0xfffffff00496f05c", "symbol": "__ZN20IOBlockStorageDevice7doUnmapEP26IOBlockStorageDeviceExtentjj" },
+    "doSetPriority": { "slot": 187, "address": "0xfffffff00496f068", "symbol": "__ZN20IOBlockStorageDevice13doSetPriorityEP26IOBlockStorageDeviceExtentjh" },
+    "doGetProvisionStatus": { "slot": 189, "address": "0xfffffff00496f08c", "symbol": "__ZN20IOBlockStorageDevice20doGetProvisionStatusEyyPjP35IOBlockStorageProvisionDeviceExtenty" }
+  }
+}

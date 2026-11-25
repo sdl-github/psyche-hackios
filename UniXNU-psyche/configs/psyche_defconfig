@@ -6,8 +6,7 @@ CONFIG_XNU_ARMCPU=y
 CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
 # corecrypto's AES path comes from the SoftwareAES driver on this profile.
 CONFIG_XNU_SOFTWAREAES=y
-# The NativeUfs transport needs the storage bindings (build-storage-bindings.py,
-# absent in this UniXNU snapshot), the VerifiedRoot kit and BootProgress; the
-# link fails on _vr_* / _verified_root_* / _boot_progress_poll without them.
-# CONFIG_XNU_NATIVE_UFS is not set
+# The NativeUfs transport needs the storage bindings, the VerifiedRoot kit and
+# BootProgress; the board supplies the bindings archive and the two observers.
+CONFIG_XNU_NATIVE_UFS=y
 # Adreno650 is not Adreno740: do not enable CONFIG_XNU_NATIVE_ADRENO here.

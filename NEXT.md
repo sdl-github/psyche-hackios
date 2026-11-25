@@ -1622,3 +1622,63 @@ IOFamily。两条路：
 这条路要在 psyche 上补这三个脚本，并从 21H461 kernelcache 重新量地址。
 source-storage 路线的额外成本是 sheng 的 kit 源码 + 签名 policy（owner
 RSA-3072），不比这条小。
+
+### 12.38 NativeUfs 接入：链接成功，寄存器探针在启动线程上跑通
+
+**storage bindings**：`scan-prelink-storage.py` 从 21H461 prelinked kernel 量出
+`IOBlockStorageDevice` 的：
+
+```
+vtable     0xfffffff005cb44c0
+metaclass  0xfffffff006add1d0
+ctor       0xfffffff00496ed98
+D2         0xfffffff00496edb8
+init 21 / getProperty 33 / setProperties 44
+requestIdle 185 / doUnmap 186 / doSetPriority 187 / doGetProvisionStatus 189
+```
+
+与 marble 的 21H461 记录完全一致（同一 kernelcache 布局）。
+`build-storage-bindings.py` 编译 `native-storage-original-bindings.S` +
+`verified-root-empty.cpp`（`verified_root_policy_count = 0`，关闭校验而不是绕过），
+重打 `build/sheng-ufs/libShengUfs.a`，链接通过。
+
+**personality 的坑**：`KernelConfigTables` 里的 `IOPlatformDevice` 匹配没有
+`IONameMatch`，会在 platform expert 启动时抢到第一个平台设备，整机启动失败。
+设备补丁 `ufs-personality-name-match.patch` 加上 `IONameMatch = 'ufsmemhc'` 后
+只匹配 UFS 节点；`NativeUfsRoot` 条目保留。
+
+**args 与 start**：
+
+```
+PSYCHE-BOOTARGS ufs-probe=2
+NativeUfs: start probe=2 root=0
+NativeUfs: probe thread started
+```
+
+args 已到内核，`start()` 被调用；但 `kernel_thread_start` 创建的线程在入口日志前
+一直没有被调度（`probe thread enter` 不出现）。这是内核/kext 线程调度的问题，
+不是匹配或参数问题。
+
+**改成启动线程直接调用**：把 `inspect` 的 body 抽成自由函数，加
+`extern "C" psyche_ufs_inspect_now()`，在 `bsd_init` 的启动线程上调用，一次命中：
+
+```
+NATIVE_UFS inspect
+gdcsr=F822F000 memphy_gdcsr=00000000
+hc_read=1 cap=1597031f ver=00000300
+is=00000400 hcs=0000010f hce=00000001 utrlba=9a414000
+```
+
+`gdcsr=F822F000`、`hcs=0x10f`、`hce=1`、`utrlba=0x9a414000` 与 §12.16 的板级 probe
+完全一致；控制器是 UFS 3.0，固件把它留在可用状态。
+
+另外记一笔：`native-ufs-root=1` 会被 payload 构建器拦下（要求 `pmgr=2` 且内核有
+`_sheng_pmgr_run`）。psyche 没有 sheng PMGR，走 root 前要么补这条，要么调整
+payload 的闸门。
+
+**下一步**：
+
+1. 把 `hostBringUp` / `findRootLayout` 也改到启动线程上调用（kext 线程不可靠）
+2. 按 SM8250 的实际 GCC 偏移替换 SM8550 的门控寄存器（`inspect` 已只读 GDSCR，
+   `hostBringUp` 里还有一批 SM8550 偏移）
+3. 之后才是 root policy 与 SHNGROOT 窗口发布

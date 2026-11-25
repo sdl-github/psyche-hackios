@@ -65,6 +65,40 @@ GCC_MARK = 'psyche: only GDSCR'
 
 INSPECT_SIG = 'void NativeUfs::inspect (void)\n{\n'
 INSPECT_MARK = 'psyche_ufs_inspect_now'
+SMMU_OLD = '''  smmuBypassStream (0x60, gHost.smmuMap, report, gHost.phys, gHost.dmaBytes);
+  gHost.smmu = gHost.smmuMap->getVirtualAddress ();
+'''
+SMMU_NEW = '''  // psyche: streams 0xe0/0x4e0 are already in the bootloader's bypass context.
+  (void) report;
+  gHost.smmu = 0;
+'''
+SMMU_MARK = 'psyche: streams 0xe0/0x4e0'
+ROOT_PROBE_MARK = 'psyche_ufs_root_probe'
+ROOT_PROBE = '''
+
+extern "C" void
+psyche_ufs_root_probe (void)
+{
+  const char *why = "";
+  if (!hostBringUp (&why)) {
+    IOLog ("NATIVE_UFS root bring-up failed: %s\\n", why ? why : "unknown");
+    return;
+  }
+  RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+  if (!layout || !findRootLayout (layout, &why)) {
+    IOLog ("NATIVE_UFS root layout failed: %s\\n", why ? why : "allocation");
+    if (layout) IOFree (layout, sizeof (RootLayout));
+    return;
+  }
+  IOLog ("NATIVE_UFS root: userdata=%llx..%llx manifest=%u windows=%u\\n",
+         layout->userdataFirst, layout->userdataLast, layout->manifestStatus, layout->windows);
+  for (unsigned index = 0; index < layout->windows && index < 4; ++index) {
+    IOLog ("NATIVE_UFS window %u %s off=%llx size=%llx\\n", index,
+           layout->window[index].name, layout->window[index].offset, layout->window[index].size);
+  }
+  IOFree (layout, sizeof (RootLayout));
+}
+'''
 INSPECT_NEW = '''extern "C" void psyche_ufs_inspect_now (void);
 static void psyche_ufs_inspect_body (void);
 void NativeUfs::inspect (void) { psyche_ufs_inspect_body (); }
@@ -114,6 +148,14 @@ def main():
         if text.count(INSPECT_SIG) != 1:
             raise SystemExit('NativeUfs: inspect signature not found')
         text = text.replace(INSPECT_SIG, INSPECT_NEW)
+        changed = True
+    if SMMU_MARK not in text:
+        if text.count(SMMU_OLD) != 1:
+            raise SystemExit('NativeUfs: SMMU bypass block not found')
+        text = text.replace(SMMU_OLD, SMMU_NEW)
+        changed = True
+    if ROOT_PROBE_MARK not in text:
+        text += ROOT_PROBE
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

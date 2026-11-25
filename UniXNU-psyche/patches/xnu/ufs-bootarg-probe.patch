@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -582,6 +582,22 @@
+@@ -582,6 +582,28 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
@@ -18,6 +18,12 @@
 +	{
 +		extern void psyche_ufs_inspect_now(void);
 +		psyche_ufs_inspect_now();
++	}
++
++	/* Board: adopt the controller and read the flashed root layout. */
++	{
++		extern void psyche_ufs_root_probe(void);
++		psyche_ufs_root_probe();
 +	}
 +
  #define DEBUG_BSDINIT 0

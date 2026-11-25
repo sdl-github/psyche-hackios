@@ -1,8 +1,8 @@
 diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
-index e6d38d3..0dc85e4 100644
+index e6d38d3..3df9aec 100644
 --- a/osfmk/console/serial_console.c
 +++ b/osfmk/console/serial_console.c
-@@ -520,9 +520,248 @@ console_resume()
+@@ -520,9 +520,256 @@ console_resume()
   * @param str The string of characters to print.
   * @param size The number of characters in `str` to print.
   */
@@ -124,8 +124,16 @@ index e6d38d3..0dc85e4 100644
 +		return;
 +	}
 +	if (!fb_log_on) {
++		uint64_t clear, words;
++
 +		if (!fb_log_mapped((uintptr_t)vinfo.v_baseaddr)) {
 +			return;
++		}
++		/* Clear once: a new boot must not leave the previous boot's text on
++		 * the panel, which reads as if the new kernel had printed it. */
++		words = (uint64_t)vinfo.v_height * (vinfo.v_rowbytes / 4);
++		for (clear = 0; clear < words; clear++) {
++			((volatile uint32_t *)vinfo.v_baseaddr)[clear] = 0;
 +		}
 +		fb_log_on = 1;
 +	}

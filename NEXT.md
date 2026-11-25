@@ -797,6 +797,10 @@ panic 屏幕画出来的那一屏，所以 AppleARMCPU 的 `***` 诊断行一直
 帧缓冲字符终端：用 `vinfo`（`PE_init_platform` 从 `/chosen` 的视频信息填好，`v_baseaddr`
 是加载器交接的帧缓冲内核映射）、`Font.h` 的 96 个 5x12 字形，SCALE=2，写满自动上滚。
 
+补充（2026-11-25）：控制台在**第一次输出前清屏**。之前不清屏，新内核少打几行时
+屏幕上还留着上一次启动的文字，我们因此误判过两轮（以为新内核在跑旧代码）。清屏是
+逐行 32 位写（device 内存不能用 memset），启动时一次性完成。
+
 两个关键点：
 
 - `printf` 走的是 `console_printbuf_putc` → `console_write(str, len)`（行缓冲），**不经过**

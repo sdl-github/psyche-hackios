@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,66 @@
+@@ -563,6 +563,41 @@
  }
  #endif
  
@@ -9,35 +9,12 @@
 +extern void *IOMalloc(vm_size_t size);
 +extern void IOFree(void *address, vm_size_t size);
 +
-+/*
-+ * psyche: dump all three UIC argument registers after a successful DME_GET.
-+ * The value may not be in UCMDARG3 on this controller; ARG1 and the whole of
-+ * ARG2 are printed so the real location is visible.
-+ */
-+#define UIC_DONE (1U << 10)
-+
-+static void
-+uic(volatile uint32_t *r, uint32_t arg1, const char *tag)
-+{
-+	uint32_t is = 0, a1, a2, a3;
-+	int i;
-+
-+	r[0x20/4] = r[0x20/4];
-+	r[0x94/4] = arg1; r[0x98/4] = 0; r[0x9c/4] = 0;
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	r[0x90/4] = 0x01;
-+	for (i = 0; i < 200000; i++) {
-+		is = r[0x20/4];
-+		if (is & UIC_DONE) break;
-+	}
-+	a1 = r[0x94/4]; a2 = r[0x98/4]; a3 = r[0x9c/4];
-+	printf("PSYCHE-UFS %s a1=%x a2=%x a3=%x\n", tag, a1, a2, a3);
-+}
-+
++/* psyche: is the link parked in power-down? HCS[10:8] is UPMCRS. */
 +static void
 +psyche_ufs_probe(void)
 +{
 +	vm_offset_t hc, pa; void *page; volatile uint32_t *r; int i;
++	uint32_t hcs;
 +
 +	hc = ml_io_map(0x01d84000, 0x3000);
 +	if (!hc) { printf("PSYCHE-UFS map failed\n"); return; }
@@ -54,12 +31,10 @@
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	for (i = 0; i < 4000000; i++)
 +		if ((r[0x60/4] & 1) && ((r[0x30/4] & 3) == 3)) break;
-+	printf("PSYCHE-UFS ready hcs=%x\n", r[0x30/4]);
-+
-+	uic(r, 0x00000158, "gear158");
-+	uic(r, 0x00000159, "gear159");
-+	uic(r, 0x0000015c, "hs15c");
-+	uic(r, 0x0000015d, "pwr15d");
++	hcs = r[0x30/4];
++	printf("PSYCHE-UFS ready hcs=%x upmcrs=%u\n", hcs, (hcs >> 8) & 7);
++	printf("PSYCHE-UFS is=%08x uecpa=%08x uecda=%08x\n",
++	    r[0x20/4], r[0x38/4], r[0x3c/4]);
 +	IOFree(page, 0x4000);
 +	printf("PSYCHE-UFS probe done\n");
 +}
@@ -67,12 +42,12 @@
  void
  bsd_init(void)
  {
-@@ -579,6 +639,9 @@
+@@ -579,6 +614,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: locate the DME_GET value among the UIC argument registers. */
++	/* Board: is the UFS link parked in power-down? */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

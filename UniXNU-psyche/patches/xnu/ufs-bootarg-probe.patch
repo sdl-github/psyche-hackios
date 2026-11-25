@@ -20,10 +20,10 @@
 +		psyche_ufs_inspect_now();
 +	}
 +
-+	/* Board: allocate the UFS DMA region only; do not touch the queue yet. */
++	/* Board: stop the firmware request queue and read it back; no takeover yet. */
 +	{
-+		extern void psyche_ufs_dma_probe(void);
-+		psyche_ufs_dma_probe();
++		extern void psyche_ufs_queue_probe(void);
++		psyche_ufs_queue_probe();
 +	}
 +
  #define DEBUG_BSDINIT 0

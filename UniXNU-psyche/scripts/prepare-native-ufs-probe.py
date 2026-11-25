@@ -75,6 +75,28 @@ SMMU_NEW = '''  // psyche: streams 0xe0/0x4e0 are already in the bootloader's by
 SMMU_MARK = 'psyche: streams 0xe0/0x4e0'
 ROOT_PROBE_MARK = 'psyche_ufs_root_probe'
 DMA_PROBE_MARK = 'psyche_ufs_dma_probe'
+QUEUE_PROBE_MARK = 'psyche_ufs_queue_probe'
+QUEUE_PROBE = '''
+
+extern "C" void
+psyche_ufs_queue_probe (void)
+{
+  OSSharedPtr<IOMemoryMap> hcMap;
+  uintptr_t hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, hcMap);
+  if (!hc) {
+    IOLog ("NATIVE_UFS queue: hc map failed\\n");
+    return;
+  }
+  IOLog ("NATIVE_UFS queue: before hcs=%08x rsr=%08x\\n",
+         read32 (hc, 0x30), read32 (hc, 0x60));
+  write32 (hc, 0x60, 0);
+  for (unsigned index = 0; index < 200000; ++index) {
+    if (!(read32 (hc, 0x60) & 1)) break;
+  }
+  IOLog ("NATIVE_UFS queue: stopped hcs=%08x rsr=%08x\\n",
+         read32 (hc, 0x30), read32 (hc, 0x60));
+}
+'''
 DMA_PROBE = '''
 
 extern "C" void
@@ -190,6 +212,9 @@ def main():
         changed = True
     if DMA_PROBE_MARK not in text:
         text += DMA_PROBE
+        changed = True
+    if QUEUE_PROBE_MARK not in text:
+        text += QUEUE_PROBE
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

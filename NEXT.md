@@ -1316,3 +1316,34 @@ PSYCHE-UFS pa utrd=4beb000 ucd=4beb000 data=…      ← ucd 与 utrd 的 PA 相
    residual=512 就说明根本没传输，residual=0 才说明设备认为传了
 3. 若 residual=0 而数据仍为 0：怀疑 **PRDT 位置**（`kPrdtOffset=1024` 是否超出控制器
    读取的 UCD 长度）或 **LUN** 不对（`userdata` 可能不在 LUN 0）
+
+### 12.31 数据为 0 而 residual=0：几乎可以确定是 SMMU 翻译
+
+修正寻址后物理地址已经正确且连续（同一页内）：
+
+```
+PSYCHE-UFS pa utrd=c4be2000 ucd=c4be2800 data=c4be2e00
+PSYCHE-UFS lba0 ocs=0 mbr=00000000 00000000
+PSYCHE-UFS lba1 ocs=0 sig=00000000 00000000 is=0 u2=0 r2=14000000
+```
+
+`r2` 是 RESPONSE UPIU 偏移 8 处的 dword，字节 `[8..9]` 是 **residual = 0x0000**——
+设备认为 512 字节全部传完了；状态 GOOD、OCS=0。但我们的缓冲仍是 0。
+
+**结论：设备确实 DMA 了，只是写到了别处。** 最可能的原因是 **apps-SMMU 对 UFS 那条 stream
+做了地址翻译**：我们交给控制器的 PRDT 地址是物理地址，而控制器发出的是 IOVA。
+
+依据：
+
+- 同 SoC 的 alioth 在 `board.toml` 里明确写了
+  `native-ufs-stream=0xe0`、`native-ufs-stream2=0x4e0`（SM8250 的 UFS stream 与 sheng 的 0x60 不同）
+- `NativeUfs` 在 `hostBringUp` 里紧跟 `hostStopQueue` 就调用 `smmuBypassStream(...)`，
+  注释写得很清楚：give the UFS stream a pass-through mapping
+- 我们的 DTS 里 UFS 节点没有 `iommus`，但固件仍可能给该 stream 配了 S2CR 翻译
+
+下一步（真正的最后一块）：
+
+1. 只读地把 apps-SMMU（`0x15000000`）里 stream 0xe0 / 0x4e0 的 S2CR 读出来（SMMUv2：
+   S2CR 基址 + stream*8，`TYPE` 字段 0=终止 1=直通 2=翻译）
+2. 若是"翻译"：按 `SmmuTakeover.h` 的写法把该 stream 设成 bypass（或给我们的缓冲建映射）
+3. 然后重跑这条 READ(10)，`sig` 应出现 `EFI PART`（`54524150 20494645`）

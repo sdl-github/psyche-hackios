@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,107 @@
+@@ -563,6 +563,117 @@
  }
  #endif
  
@@ -34,8 +34,8 @@
 +	uint32_t *utrd = (uint32_t *)page;
 +	uint8_t *ucd = (uint8_t *)page + 0x800;
 +	uint8_t *data = (uint8_t *)page + 0xe00;
-+	uint64_t ucd_pa = (uint64_t)ml_vtophys((vm_offset_t)ucd);
-+	uint64_t dpa = (uint64_t)ml_vtophys((vm_offset_t)data);
++	uint64_t ucd_pa = (uint64_t)ml_vtophys((vm_offset_t)page) + 0x800;
++	uint64_t dpa = (uint64_t)ml_vtophys((vm_offset_t)page) + 0xe00;
 +	uint32_t *prd = (uint32_t *)(ucd + 1024);
 +	int i;
 +
@@ -58,7 +58,16 @@
 +	for (i = 0; i < 4000000; i++) if (r[0x20/4] & 1) break;
 +	if (!(r[0x20/4] & 1)) return -1;
 +	r[0x20/4] = 1;
-+	clean_inval(data, 512);
++	{
++		uintptr_t a = (uintptr_t)data;
++		unsigned left = 512;
++		while (left) {
++			__asm__ volatile ("dc ivac, %0" :: "r" ((void *)a) : "memory");
++			a += 64;
++			left = left > 64 ? left - 64 : 0;
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++	}
 +	return utrd[2] & 0xff;
 +}
 +
@@ -99,8 +108,9 @@
 +	ocs = read_block(r, page, 1);
 +	is = r[0x20/4];
 +	utrd2 = ((uint32_t *)page)[2];
-+	printf("PSYCHE-UFS lba1 ocs=%d sig=%08x %08x is=%x u2=%x\n", ocs,
-+	    *(uint32_t *)data, *(uint32_t *)(data + 4), is, utrd2);
++	printf("PSYCHE-UFS lba1 ocs=%d sig=%08x %08x is=%x u2=%x r2=%x\n", ocs,
++	    *(uint32_t *)data, *(uint32_t *)(data + 4), is, utrd2,
++	    *(uint32_t *)((uint8_t *)page + 0x800 + 512 + 8));
 +	IOFree(page, 0x4000);
 +	printf("PSYCHE-UFS probe done\n");
 +}
@@ -108,12 +118,12 @@
  void
  bsd_init(void)
  {
-@@ -579,6 +680,9 @@
+@@ -579,6 +690,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: read LBA 0/1 and check whether the data lands. */
++	/* Board: read LBA 0/1 with fixed addressing, ivac and residual. */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

@@ -1709,3 +1709,41 @@ list / NOP OUT / power mode query / device wake / LUN ready）没有留下，说
 6. 最后才 `findRootLayout` 与窗口发布
 
 每步失败时 `IOLog` 原因并返回，不 panic；这样面板能留下最后一步。
+
+### 12.40 hostBringUp 已到 NOP OUT，命令不完成
+
+按 §12.39 的逐步验证，`hostBringUp` 从 `bsd_init` 现在能走到：
+
+```
+NATIVE_UFS root probe enter
+NATIVE_UFS stage: controller map
+NATIVE_UFS stage: DMA allocation
+NATIVE_UFS stage: SMMU and request list
+NATIVE_UFS stage: NOP OUT
+```
+
+三个修复缺一不可：
+
+1. **DMA 用 one-slot 布局**：默认 `kDmaBytes` ≈ 2 MiB 物理连续，在 `bsd_init`
+   这么早会阻塞；先分配 `kDmaBytesOneSlot` = 136 KiB（驱动自带回退），就能过。
+2. **SMMU 不能再置 0**：跳过 `smmuBypassStream(0x60)` 后，后面无条件
+   `read32(gHost.smmu, 0x24)` 会读地址 0x24 → data abort。改成映射
+   `0x15000000 + 0xd0000`，并把 UFS stream 0xe0 的 CBNDX 3 写进 `report[0]`
+   （`report[0] = 3 << 16`），不重写 S2CR。
+3. **保留 psyche 的 SMMU geometry**：`gHost.cb = smmu + (128 + 3) * 4096 = 0x83000`，
+   即 bank 3 的 SCTLR/FSR 区。
+
+卡点：`stage: NOP OUT` 之后不再前进，`hostNop()` 没有返回（没有
+`power mode query`）。嫌疑按顺序：
+
+1. **one-slot 区域的 UTRD/UCD 布局**与 `hostSlotsUpgrade`/`hostStartQueue`
+   不一致（板级 probe 用的是 UTRD 0 / UCD 0x800 / data 0xe00 的页内布局，
+   驱动用 `kUcdOffset=4096` / `kDataOffset=8192`）
+2. **设备处于 hibernate/power-down**：驱动先发 NOP OUT 再做 power mode query；
+   piano 的记录是固件把设备停在 `bCurrentPowerMode 0x33`，需要
+   DME_HIBERNATE_EXIT + START STOP UNIT 才醒
+3. 门铃/完成等待（`CompletionWait.h` 的 spin/sleep）没有超时返回
+
+下一步：在 `hostNop()` 内部加 submit / doorbell / completion 三条日志，并把
+slot 0 的 UTRD 地址、UTRLBA、UTRLRSR、IS 打出来；先用板级 probe 的简单
+READ(10) 读一次 power mode 属性，确认设备是不是在 hibernate。

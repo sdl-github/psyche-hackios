@@ -1096,3 +1096,29 @@ PSYCHE-UFS uic rxgear ok=-1 v=0 rc=5
 结论：**这条控制器不接受"软重新武装"**。要么它被某个复位/时钟门控住，要么需要厂商的
 初始化序列（PHY + 时钟 + 复位）。寄存器试探到此为止，下一步必须是移植
 `NativeUfs::hostBringUp`（读它的 HCE/PHY/时钟/复位顺序，而不是继续猜偏移）。
+
+### 12.24 接管成功：请求队列能跑，UIC 能完成，但属性值仍是 0
+
+按 `NativeUfs` 的做法（**不清 HCE**，`0x60` 当 `UTRLRSR`，`0x70` 不是 Run/Stop）：
+
+```
+PSYCHE-UFS ready rd=c4bf0000 rsr=1 hcs=10F wait=0     ← UTRLBA 写入并读回一致，队列跑起来了
+PSYCHE-UFS pa ... rc=5                                 ← 0x156/0x157（lanes）被拒
+PSYCHE-UFS pa ... rc=0                                 ← 0x158/0x159/0x15c/0x15d 都被接受
+（所有属性 v=0）
+```
+
+**这是本轮最大的进展**：之前"写不进 UTRLBA"完全是清 HCE 造成的（HCE=0 会门控寄存器块，
+读回全 0）；按驱动的接管序列（`IE=0` → `UTRLRSR=0` → 写 `UTRLBA` → 清 `IS` → `UTRLRSR=1`）
+后一切正常，UIC 命令也能完成（`rc=0`）。
+
+剩下一个问题：`PA_TxGear(0x158)` 等属性返回 0（sheng 上是 5 / 5 / 0x11 / 2 lanes）。可能：
+
+1. 本地 PA 属性要用 `DME_PEER_GET`（UICCMD `0x02`）读设备侧
+2. GenSelector 要非 0（部分属性按 lane 分组）
+3. 链路实际上没进 HS 模式（`UPMS=1` 只说明功耗模式设置过）
+
+下一轮直接在这版探针上换 `0x02` 和不同 selector 试，一次刷机就能分辨。
+
+另外记一笔**流程教训**：`ufs-register-probe.patch` 必须以"已应用 arch/os 系列"的树为基线生成，
+否则 `git apply` 在 `bsd_init.c` 上失败；我已用 `/tmp/opencode/base`（克隆 feed + 61 个补丁）复现。

@@ -62,6 +62,16 @@ GCC_NEW = """  uint32_t gdsc = read32 (gcc, 4);  // psyche: only GDSCR; the SM85
   bool busClocks = true;
 """
 GCC_MARK = 'psyche: only GDSCR'
+
+INSPECT_SIG = 'void NativeUfs::inspect (void)\n{\n'
+INSPECT_MARK = 'psyche_ufs_inspect_now'
+INSPECT_NEW = '''extern "C" void psyche_ufs_inspect_now (void);
+static void psyche_ufs_inspect_body (void);
+void NativeUfs::inspect (void) { psyche_ufs_inspect_body (); }
+extern "C" void psyche_ufs_inspect_now (void) { psyche_ufs_inspect_body (); }
+static void psyche_ufs_inspect_body (void)
+{
+'''
 PANIC = 'panic ("NATIVE_UFS inspect\\n"'
 LOG = 'IOLog ("NATIVE_UFS inspect\\n"'
 MAP_ANCHOR = '''static uintptr_t mapPhys (uint64_t phys, uint64_t length, OSSharedPtr<IOMemoryMap> &keep)
@@ -99,6 +109,11 @@ def main():
         if text.count(START_ANCHOR) != 1:
             raise SystemExit('NativeUfs: start anchor not found')
         text = text.replace(START_ANCHOR, START_INSERT)
+        changed = True
+    if INSPECT_MARK not in text:
+        if text.count(INSPECT_SIG) != 1:
+            raise SystemExit('NativeUfs: inspect signature not found')
+        text = text.replace(INSPECT_SIG, INSPECT_NEW)
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

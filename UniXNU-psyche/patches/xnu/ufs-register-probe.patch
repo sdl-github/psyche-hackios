@@ -1,129 +1,64 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,117 @@
+@@ -563,6 +563,52 @@
  }
  #endif
  
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
-+extern vm_offset_t ml_vtophys(vm_offset_t virt);
-+extern void *IOMalloc(vm_size_t size);
-+extern void IOFree(void *address, vm_size_t size);
 +
 +/*
-+ * psyche: read LBA 0 and LBA 1 and check whether the data actually lands.
-+ * Each buffer's physical address is looked up on its own: a kernel allocation
-+ * is not guaranteed to be physically contiguous across a 4 KiB boundary, so
-+ * page_pa + offset is not the address of a later buffer.
++ * psyche: read-only look at the apps-SMMU stream table. SMMUv2 in the
++ * arm-smmu layout: SMR at 0x800 + 4*i (bit 31 valid, low bits stream id),
++ * S2CR at 0xc00 + 4*i (TYPE bits 17:16: 0 fault, 1 bypass, 2 translate).
++ * The UFS host's stream decides whether a physical PRDT address means what
++ * the controller sends.
 + */
 +static void
-+clean_inval(void *p, unsigned bytes)
++show_stream(volatile uint8_t *s, const char *name, uint32_t stream)
 +{
-+	uintptr_t a = (uintptr_t)p & ~(uintptr_t)63;
-+
-+	while (bytes) {
-+		__asm__ volatile ("dc civac, %0" :: "r" ((void *)a) : "memory");
-+		a += 64;
-+		bytes = bytes > 64 ? bytes - 64 : 0;
-+	}
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+}
-+
-+static int
-+read_block(volatile uint32_t *r, void *page, uint64_t lba)
-+{
-+	uint32_t *utrd = (uint32_t *)page;
-+	uint8_t *ucd = (uint8_t *)page + 0x800;
-+	uint8_t *data = (uint8_t *)page + 0xe00;
-+	uint64_t ucd_pa = (uint64_t)ml_vtophys((vm_offset_t)page) + 0x800;
-+	uint64_t dpa = (uint64_t)ml_vtophys((vm_offset_t)page) + 0xe00;
-+	uint32_t *prd = (uint32_t *)(ucd + 1024);
 +	int i;
 +
-+	bzero(ucd, 0x800);
-+	ucd[0] = 0x01; ucd[1] = 0x40; ucd[2] = 0; ucd[3] = 1;
-+	ucd[16] = 0x28; ucd[17] = 0;
-+	ucd[18] = (uint8_t)(lba >> 24); ucd[19] = (uint8_t)(lba >> 16);
-+	ucd[20] = (uint8_t)(lba >> 8);   ucd[21] = (uint8_t)lba;
-+	ucd[22] = 0; ucd[23] = 0; ucd[24] = 1; ucd[25] = 0;
-+	prd[0] = (uint32_t)dpa; prd[1] = (uint32_t)(dpa >> 32); prd[2] = 0; prd[3] = 511;
-+	for (i = 0; i < 8; i++) utrd[i] = 0;
-+	utrd[0] = 0x10000000U | (2U << 25) | (1U << 24);
-+	utrd[2] = 0x0fU;
-+	utrd[4] = (uint32_t)ucd_pa; utrd[5] = (uint32_t)(ucd_pa >> 32);
-+	utrd[6] = (512U / 4) | ((512U / 4) << 16);
-+	utrd[7] = 1U | ((1024U / 4) << 16);
-+	clean_inval(page, 0x1000);
++	for (i = 0; i < 128; i++) {
++		uint32_t smr = *(volatile uint32_t *)(s + 0x800 + 4 * i);
++		uint32_t s2cr, type;
 +
-+	r[0x58/4] = 1;
-+	for (i = 0; i < 4000000; i++) if (r[0x20/4] & 1) break;
-+	if (!(r[0x20/4] & 1)) return -1;
-+	r[0x20/4] = 1;
-+	{
-+		uintptr_t a = (uintptr_t)data;
-+		unsigned left = 512;
-+		while (left) {
-+			__asm__ volatile ("dc ivac, %0" :: "r" ((void *)a) : "memory");
-+			a += 64;
-+			left = left > 64 ? left - 64 : 0;
++		if (!(smr & 0x80000000U) || (smr & 0xffff) != stream) {
++			continue;
 +		}
-+		__asm__ volatile ("dsb sy" ::: "memory");
++		s2cr = *(volatile uint32_t *)(s + 0xc00 + 4 * i);
++		type = (s2cr >> 16) & 3;
++		printf("PSYCHE-UFS %s s=%x slot=%d s2cr=%x type=%u\n",
++		    name, stream, i, s2cr, type);
++		return;
 +	}
-+	return utrd[2] & 0xff;
++	printf("PSYCHE-UFS %s s=%x no-smr\n", name, stream);
 +}
 +
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc; void *page; volatile uint32_t *r;
-+	uint8_t *data; int i, ocs;
-+	uint32_t is, utrd2;
++	vm_offset_t sm;
++	volatile uint8_t *s;
 +
-+	hc = ml_io_map(0x01d84000, 0x3000);
-+	if (!hc) { printf("PSYCHE-UFS map failed\n"); return; }
-+	r = (volatile uint32_t *)hc;
-+	page = IOMalloc(0x4000);
-+	if (!page) { printf("PSYCHE-UFS iomalloc failed\n"); return; }
-+	bzero(page, 0x4000);
-+	data = (uint8_t *)page + 0xe00;
-+	printf("PSYCHE-UFS pa utrd=%llx ucd=%llx data=%llx\n",
-+	    (unsigned long long)ml_vtophys((vm_offset_t)page),
-+	    (unsigned long long)ml_vtophys((vm_offset_t)((uint8_t *)page + 0x800)),
-+	    (unsigned long long)ml_vtophys((vm_offset_t)data));
-+
-+	r[0x24/4] = 0; r[0x60/4] = 0;
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	for (i = 0; i < 200000; i++) if (!(r[0x60/4] & 1)) break;
-+	r[0x50/4] = (uint32_t)ml_vtophys((vm_offset_t)page);
-+	r[0x54/4] = (uint32_t)((unsigned long long)ml_vtophys((vm_offset_t)page) >> 32);
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	r[0x20/4] = r[0x20/4];
-+	r[0x60/4] = 1;
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	for (i = 0; i < 4000000; i++)
-+		if ((r[0x60/4] & 1) && ((r[0x30/4] & 3) == 3)) break;
-+
-+	ocs = read_block(r, page, 0);
-+	printf("PSYCHE-UFS lba0 ocs=%d mbr=%08x %08x\n", ocs,
-+	    *(uint32_t *)(data + 0x1be), *(uint32_t *)(data + 0x1c2));
-+	ocs = read_block(r, page, 1);
-+	is = r[0x20/4];
-+	utrd2 = ((uint32_t *)page)[2];
-+	printf("PSYCHE-UFS lba1 ocs=%d sig=%08x %08x is=%x u2=%x r2=%x\n", ocs,
-+	    *(uint32_t *)data, *(uint32_t *)(data + 4), is, utrd2,
-+	    *(uint32_t *)((uint8_t *)page + 0x800 + 512 + 8));
-+	IOFree(page, 0x4000);
++	sm = ml_io_map(0x15000000, 0xd0000);
++	if (!sm) { printf("PSYCHE-UFS smmu map failed\n"); return; }
++	s = (volatile uint8_t *)sm;
++	printf("PSYCHE-UFS smmu scr0=%08x\n", *(volatile uint32_t *)(s + 0x0));
++	show_stream(s, "ufsA", 0x60);
++	show_stream(s, "ufsB", 0x0e0);
++	show_stream(s, "ufsC", 0x4e0);
 +	printf("PSYCHE-UFS probe done\n");
 +}
 +
  void
  bsd_init(void)
  {
-@@ -579,6 +690,9 @@
+@@ -579,6 +625,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: read LBA 0/1 with fixed addressing, ivac and residual. */
++	/* Board: which SMMU stream does the UFS host use, and is it translating? */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

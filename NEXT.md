@@ -1347,3 +1347,32 @@ PSYCHE-UFS lba1 ocs=0 sig=00000000 00000000 is=0 u2=0 r2=14000000
    S2CR 基址 + stream*8，`TYPE` 字段 0=终止 1=直通 2=翻译）
 2. 若是"翻译"：按 `SmmuTakeover.h` 的写法把该 stream 设成 bypass（或给我们的缓冲建映射）
 3. 然后重跑这条 READ(10)，`sig` 应出现 `EFI PART`（`54524150 20494645`）
+
+### 12.32 确认：UFS 的两条 stream 都在 SMMU 翻译模式下
+
+只读扫描 apps-SMMU（`0x15000000`）的 stream 表（arm-smmu 布局：SMR `0x800+4i`、
+S2CR `0xc00+4i`，`TYPE = bits[17:16]`：**0=translate，1=bypass，2=fault**）：
+
+```
+PSYCHE-UFS smmu scr0=00250406
+PSYCHE-UFS ufsA s=0x60  no-smr
+PSYCHE-UFS ufsB s=0xe0  slot=3 s2cr=3 type=0      ← translate, CBNDX=3
+PSYCHE-UFS ufsC s=0x4e0 slot=2 s2cr=2 type=0      ← translate, CBNDX=2
+```
+
+这就把 §12.31 的推断坐实了：
+
+- SM8250 的 UFS 用 **0xe0 / 0x4e0** 两条 stream（sheng 的 0x60 在这里没有 SMR）
+- 两条都是 **TYPE=0（translate）**，CBNDX 分别是 3 和 2
+- 所以我们交给控制器的**物理地址被当成 IOVA 翻译**走了：设备写到了别处，
+  residual 却是 0、状态 GOOD——和观察完全一致
+
+### 最后一步（明确）
+
+把这两条 stream 改成 **bypass**（`S2CR = 1<<16`，TYPE=1），并做一次 SMMU TLB 失效，
+然后重跑 READ(10)，`sig` 应该出现 `EFI PART`（`54524150 20494645`）。
+`NativeUfs::smmuBypassStream` 就是这条路径的参考实现（`SmmuTakeover.h`：写 SMR/S2CR +
+TLBI + 校验回读）；我们的缓冲在 `0xc4be2000`（<4 GiB），bypass 的地址宽度没有障碍。
+
+注意：bypass 是**全局**改动（会影响该 stream 上其它设备），所以只在探针里做、并且记录；
+真正接驱动时应像 `NativeUfs` 一样只接管自己的 stream。

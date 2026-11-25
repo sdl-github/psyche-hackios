@@ -1040,3 +1040,37 @@ PSYCHE-UFS uic post2 arg 158 5 0               ← 开始回 rc=5（UIC 未就�
 所以下一步不是"再试一个寄存器"，而是把 `hostBringUp` 里最小的那一段搬进探针：分配/写入
 请求队列基址 → 置 HCE → 等 UCRDY → UIC 初始化（含 `DME_LINKSTARTUP`）→ 再读 PA 属性。
 这也意味着 UFS 这块已经进入"写驱动"的范畴，不再是一次寄存器试验。
+
+### 12.22 自己初始化控制器：UCRDY 仍不回来
+
+分步探针（每步一行，纯忙等，不依赖定时器）：
+
+```
+PSYCHE-UFS probe start
+PSYCHE-UFS mapped hc=fffffff0401e7000 gcc=fffffff0401ea000
+PSYCHE-UFS ver=00000300 cap=000000001587031f
+PSYCHE-UFS hcs=0000010F hce=1 utrlba=9a414000 utrldbr=0
+PSYCHE-UFS gcc phy_gdscr=f822f000 ufs_axi=1 aggr=0
+PSYCHE-UFS page=…（IOMalloc 成功）  pa=…（ml_vtophys 得到物理地址）
+PSYCHE-UFS hce off hce=0 hcs=8
+PSYCHE-UFS utrlba=… utmrba=…         ← 写进去的 UTRLBA/UTMRLBA 读回是 0
+PSYCHE-UFS hce on hce=1 hcs=8 wait=4000000   ← 4M 次轮询内 UTRLRDY/UCRDY 都没起来
+PSYCHE-UFS uic txgear ok=0 rc=0      ← 仍然是“立即完成、无参数”
+PSYCHE-UFS uic rxgear ok=1 rc=5
+PSYCHE-UFS probe done
+```
+
+结论：`HCE=0` 之后 `UTRLBA/UTMRLBA` 的写入**没有保留**（读回 0），重新置 `HCE=1`
+后 `UTRLRDY/UCRDY` 也一直不置位，UIC 因此不可用。也就是说这条 SoC 的 UFS 不是
+“填个队列基址就能重新武装”的状态：
+
+- 可能要先清 `UTRLRSR/UTMRLRSR`（Run/Stop）再写基址
+- 也可能需要配套的 PHY/时钟/复位序列（`NativeUfs` 的 cold-init 分支），而固件交接时
+  PHY 是固件初始化过的，清 HCE 相当于把这些也废掉了
+
+这一步已经确认：**继续用寄存器试验推进的性价比到顶了**。要让 UFS 真正可用，应该
+把 `NativeUfs::hostBringUp` 的完整序列（含 PHY/时钟/复位与 UTRLRSR 处理）移植进来，
+或者解决块设备所缺的 storage-ABI 工具链（§12.15）。
+
+补丁基线提醒：`ufs-register-probe.patch` 必须基于**已应用 arch/soc/os 系列**的树生成
+（`$TREE/.cache/xnu-work` 或按序列复现的副本），否则 `git apply` 会在 bsd_init.c 上失败。

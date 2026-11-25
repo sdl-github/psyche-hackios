@@ -1,132 +1,139 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,120 @@
+@@ -563,6 +563,127 @@
  }
  #endif
  
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++extern vm_offset_t ml_vtophys(vm_offset_t virt);
++extern void *IOMalloc(vm_size_t size);
++extern void IOFree(void *address, vm_size_t size);
 +
 +/*
-+ * psyche: read the UFS controller the loader left behind.
++ * psyche: bring the UFS host controller up ourselves and read the link state.
 + *
-+ * The loader leaves HCS.UCCS set and a UIC command completion acknowledged,
-+ * and a DME_GET issued against that state completes instantly without writing
-+ * the arguments back. Reset the host controller (clear HCE, re-enable, wait
-+ * for UCRDY) and try the attribute again.
++ * The loader's state cannot be adopted for UIC commands (a DME_GET completes
++ * instantly without writing the arguments back), and clearing HCE drops
++ * UTRLRDY/UCRDY for good, so UFSHCI wants software to program the request
++ * list base and enable the controller itself. Every step prints, so a stall
++ * names itself; nothing here uses timers (busy waits only).
 + */
-+#define PSYCHE_UIC_DONE (1U << 10)
++#define PSYCHE_UIC_DONE    (1U << 10)
++#define PSYCHE_HCS_UTRLRDY (1U << 1)
++#define PSYCHE_HCS_UCRDY   (1U << 2)
 +
-+static void
-+psyche_ufs_delay(volatile uint32_t *regs)
++static int
++psyche_ufs_dme_get(volatile uint32_t *regs, uint32_t attribute, uint32_t *value, uint32_t *result)
 +{
++	uint32_t is = 0;
 +	int i;
 +
-+	for (i = 0; i < 20000; i++) {
-+		(void)regs[0x30 / 4];
++	*value = 0xdeadbeefU;
++	*result = 0xdeadbeefU;
++	if (regs[0x20 / 4] & PSYCHE_UIC_DONE) {
++		regs[0x20 / 4] = PSYCHE_UIC_DONE;
++		__asm__ volatile ("dsb sy" ::: "memory");
 +	}
-+}
-+
-+static void
-+psyche_ufs_one(vm_offset_t hc, const char *tag, uint32_t attribute)
-+{
-+	volatile uint32_t *regs = (volatile uint32_t *)hc;
-+	uint32_t is0, hcs0, is1, hcs1, arg1, arg2, arg3, is2, hcs2;
-+	int spins;
-+
-+	is0 = regs[0x20 / 4];
-+	hcs0 = regs[0x30 / 4];
-+	regs[0x20 / 4] = PSYCHE_UIC_DONE;
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	is1 = regs[0x20 / 4];
-+	hcs1 = regs[0x30 / 4];
-+	printf("PSYCHE-UFS uic %s is %x->%x hcs %x->%x\n", tag, is0, is1, hcs0, hcs1);
-+
 +	regs[0x94 / 4] = attribute;
 +	regs[0x98 / 4] = 0;
 +	regs[0x9c / 4] = 0;
 +	__asm__ volatile ("dsb sy" ::: "memory");
-+	regs[0x90 / 4] = 0x01;
-+	for (spins = 0; spins < 200000; spins++) {
-+		if (regs[0x20 / 4] & PSYCHE_UIC_DONE) {
++	regs[0x90 / 4] = 0x01;                  /* UICCMD: DME_GET */
++	for (i = 0; i < 200000; i++) {
++		is = regs[0x20 / 4];
++		if (is & PSYCHE_UIC_DONE) {
 +			break;
 +		}
 +	}
-+	arg1 = regs[0x94 / 4];
-+	arg2 = regs[0x98 / 4];
-+	arg3 = regs[0x9c / 4];
-+	is2 = regs[0x20 / 4];
-+	hcs2 = regs[0x30 / 4];
-+	printf("PSYCHE-UFS uic %s spins=%d\n", tag, spins);
-+	printf("PSYCHE-UFS uic %s arg %x %x %x\n", tag, arg1, arg2, arg3);
-+	printf("PSYCHE-UFS uic %s is=%x hcs=%x\n", tag, is2, hcs2);
++	*result = regs[0x98 / 4] & 0xff;
++	*value = regs[0x9c / 4];
 +	regs[0x20 / 4] = PSYCHE_UIC_DONE;
-+}
-+
-+static void
-+psyche_ufs_hce_reset(vm_offset_t hc)
-+{
-+	volatile uint32_t *regs = (volatile uint32_t *)hc;
-+	uint32_t hce0 = regs[0x34 / 4];
-+	int spins;
-+
-+	regs[0x34 / 4] = 0;                     /* clear HCE */
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	psyche_ufs_delay(regs);
-+	printf("PSYCHE-UFS hce off %x->%x hcs=%x\n", hce0, regs[0x34 / 4],
-+	    regs[0x30 / 4]);
-+
-+	regs[0x34 / 4] = 1;                     /* enable again */
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	for (spins = 0; spins < 100000; spins++) {
-+		if (regs[0x30 / 4] & (1U << 2)) { /* HCS.UCRDY */
-+			break;
-+		}
++	if (!(is & PSYCHE_UIC_DONE)) {
++		return -1;
 +	}
-+	printf("PSYCHE-UFS hce on hce=%x hcs=%x spins=%d\n",
-+	    regs[0x34 / 4], regs[0x30 / 4], spins);
++	return *result ? -1 : 0;
 +}
 +
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc, gcc;
++	vm_offset_t hc, gcc, page_pa, phys;
++	void *page;
++	volatile uint32_t *regs;
 +	unsigned long long cap;
++	uint32_t value, result;
++	int i, ok;
 +
++	printf("PSYCHE-UFS probe start\n");
 +	hc = ml_io_map(0x01d84000, 0x3000);
-+	/* The UFS branch of the GCC lives at +0x77000, so map that window. */
 +	gcc = ml_io_map(0x00177000, 0x1000);
++	printf("PSYCHE-UFS mapped hc=%lx gcc=%lx\n",
++	    (unsigned long)hc, (unsigned long)gcc);
 +	if (hc == 0 || gcc == 0) {
-+		printf("PSYCHE-UFS map failed hc=%lx gcc=%lx\n",
-+		    (unsigned long)hc, (unsigned long)gcc);
 +		return;
 +	}
-+	cap = ((unsigned long long)*(volatile uint32_t *)(hc + 0x04) << 32)
-+	    | *(volatile uint32_t *)hc;
-+	printf("PSYCHE-UFS ver=%08x cap=%016llx\n",
-+	    *(volatile uint32_t *)(hc + 0x08), cap);
++	regs = (volatile uint32_t *)hc;
++	cap = ((unsigned long long)regs[0x04 / 4] << 32) | regs[0];
++	printf("PSYCHE-UFS ver=%08x cap=%016llx\n", regs[0x08 / 4], cap);
 +	printf("PSYCHE-UFS hcs=%08x hce=%x utrlba=%08x utrldbr=%08x\n",
-+	    *(volatile uint32_t *)(hc + 0x30), *(volatile uint32_t *)(hc + 0x34),
-+	    *(volatile uint32_t *)(hc + 0x50), *(volatile uint32_t *)(hc + 0x58));
++	    regs[0x30 / 4], regs[0x34 / 4], regs[0x50 / 4], regs[0x58 / 4]);
 +	printf("PSYCHE-UFS gcc phy_gdscr=%08x ufs_axi=%08x aggr=%08x\n",
 +	    *(volatile uint32_t *)(gcc + 0x04),
 +	    *(volatile uint32_t *)(gcc + 0x18),
 +	    *(volatile uint32_t *)(gcc + 0xe4));
 +
-+	psyche_ufs_one(hc, "pre", 0x158);
-+	psyche_ufs_hce_reset(hc);
-+	psyche_ufs_one(hc, "post1", 0x158);
-+	psyche_ufs_one(hc, "post2", 0x15a);
++	page = IOMalloc(0x4000);
++	printf("PSYCHE-UFS page=%lx\n", (unsigned long)page);
++	if (page == NULL) {
++		return;
++	}
++	phys = ml_vtophys((vm_offset_t)page);
++	page_pa = phys;
++	printf("PSYCHE-UFS pa=%llx\n", (unsigned long long)page_pa);
++	bzero(page, 0x4000);
++
++	regs[0x34 / 4] = 0;                     /* HCE = 0 */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (i = 0; i < 200000; i++) {
++		(void)regs[0x30 / 4];
++	}
++	printf("PSYCHE-UFS hce off hce=%x hcs=%x\n", regs[0x34 / 4], regs[0x30 / 4]);
++
++	regs[0x50 / 4] = (uint32_t)page_pa;      /* UTRLBA */
++	regs[0x54 / 4] = (uint32_t)((unsigned long long)page_pa >> 32);
++	regs[0x60 / 4] = (uint32_t)page_pa;      /* UTMRLBA */
++	regs[0x64 / 4] = (uint32_t)((unsigned long long)page_pa >> 32);
++	__asm__ volatile ("dsb sy" ::: "memory");
++	printf("PSYCHE-UFS utrlba=%08x utmrba=%08x\n", regs[0x50 / 4], regs[0x60 / 4]);
++
++	regs[0x34 / 4] = 1;                     /* HCE = 1 */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (i = 0; i < 4000000; i++) {
++		if ((regs[0x30 / 4] & (PSYCHE_HCS_UTRLRDY | PSYCHE_HCS_UCRDY))
++		    == (PSYCHE_HCS_UTRLRDY | PSYCHE_HCS_UCRDY)) {
++			break;
++		}
++	}
++	printf("PSYCHE-UFS hce on hce=%x hcs=%x wait=%d\n",
++	    regs[0x34 / 4], regs[0x30 / 4], i);
++
++	ok = psyche_ufs_dme_get(regs, 0x158, &value, &result);
++	printf("PSYCHE-UFS uic txgear ok=%d v=%u rc=%u\n", ok, value, result);
++	ok = psyche_ufs_dme_get(regs, 0x15a, &value, &result);
++	printf("PSYCHE-UFS uic rxgear ok=%d v=%u rc=%u\n", ok, value, result);
++	IOFree(page, 0x4000);
++	printf("PSYCHE-UFS probe done\n");
 +}
 +
  void
  bsd_init(void)
  {
-@@ -579,6 +693,9 @@
+@@ -579,6 +700,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: report the UFS host the loader handed over (read-only). */
++	/* Board: bring the UFS host up and report the link state (read-only). */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

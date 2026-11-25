@@ -1606,5 +1606,19 @@ IOFamily。两条路：
    IOStorageFamily 头编译 IOBlockStorageDevice 实现，需要签名的 root policy
    （owner RSA-3072）和 `refer/IOStorageFamily` 的 7edb88fb pin
 
-下一步先确认 NativeUfs 重新加入构建后能否链接（`kits/VerifiedRoot` 已经在
-本快照里），再决定走哪条路。
+下一步先确认了 NativeUfs 的链接缺口：本快照有 `kits/VerifiedRoot`，但没有
+`build-storage-bindings.py` / `scan-prelink-storage.py` /
+`native-storage-original-bindings.S`。nx769j 的做法可以照搬：
+
+- 11 个 `IOBlockStorageDevice` 符号做成绝对符号绑定，地址由
+  `scan-prelink-storage.py` 从 kernelcache 量出来（`scripts/prelink-storage-bindings.json`）
+- `_boot_progress_poll` 用空实现
+- VerifiedRoot 用 `build-verified-root.py` 编真代码，但给空 policy 表
+  （`verified_root_policy_count = 0`，`configureVerification` 直接返回，
+  是"关闭校验"而不是绕过）
+- 把 `ShengUfs` 加回 `[kernel] archives`，打开
+  `CONFIG_XNU_NATIVE_UFS`（full 版还要 `CONFIG_XNU_NATIVE_UFS_FULL`）
+
+这条路要在 psyche 上补这三个脚本，并从 21H461 kernelcache 重新量地址。
+source-storage 路线的额外成本是 sheng 的 kit 源码 + 签名 policy（owner
+RSA-3072），不比这条小。

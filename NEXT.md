@@ -1074,3 +1074,25 @@ PSYCHE-UFS probe done
 
 补丁基线提醒：`ufs-register-probe.patch` 必须基于**已应用 arch/soc/os 系列**的树生成
 （`$TREE/.cache/xnu-work` 或按序列复现的副本），否则 `git apply` 会在 bsd_init.c 上失败。
+
+### 12.23 停队列也不行：UTRLBA 写不进去
+
+```
+PSYCHE-UFS hcs=0000010f hce=1 rslr=9a415000 rsmr=0    ← 0x70 读出来是个指针，不是 Run/Stop 位
+PSYCHE-UFS stopped hce=0 hcs=8 rslr=0 rsmr=0          ← 清 0x70/0x78 生效
+PSYCHE-UFS base pa=c4bed000 rd=00000000/00000000      ← 写 UTRLBA/UTMRLBA 后读回仍是 0
+PSYCHE-UFS hce on hce=1 hcs=8 wait=4000000            ← UCRDY 依旧不置位
+PSYCHE-UFS uic txgear ok=0 v=0 rc=0
+PSYCHE-UFS uic rxgear ok=-1 v=0 rc=5
+```
+
+三点观察：
+
+1. 开机时 `0x70` 读回 `0x9a415000`（正好是固件 UTRLBA `0x9a414000` + 0x1000），说明这个偏移在
+   本控制器上**不是** UTRLRSR，或者固件在里面放了别的指针；写 0 可以写进去
+2. 即使 `HCE=0` 且 `0x70/0x78` 都清 0，`UTRLBA(0x50)/UTMRLBA(0x60)` 写入后**读回仍是 0**
+3. 因此 `UTRLRDY/UCRDY` 永远不回来，UIC 不可用
+
+结论：**这条控制器不接受"软重新武装"**。要么它被某个复位/时钟门控住，要么需要厂商的
+初始化序列（PHY + 时钟 + 复位）。寄存器试探到此为止，下一步必须是移植
+`NativeUfs::hostBringUp`（读它的 HCE/PHY/时钟/复位顺序，而不是继续猜偏移）。

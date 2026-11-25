@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,127 @@
+@@ -563,6 +563,123 @@
  }
  #endif
  
@@ -12,11 +12,10 @@
 +/*
 + * psyche: bring the UFS host controller up ourselves and read the link state.
 + *
-+ * The loader's state cannot be adopted for UIC commands (a DME_GET completes
-+ * instantly without writing the arguments back), and clearing HCE drops
-+ * UTRLRDY/UCRDY for good, so UFSHCI wants software to program the request
-+ * list base and enable the controller itself. Every step prints, so a stall
-+ * names itself; nothing here uses timers (busy waits only).
++ * UFSHCI wants the run/stop bits cleared before the request-list base is
++ * programmed: clearing HCE alone left UTRLBA reading back as zero and the
++ * controller never reported UCRDY again. Stop both queues first, program the
++ * bases, verify the read-back, then enable and wait.
 + */
 +#define PSYCHE_UIC_DONE    (1U << 10)
 +#define PSYCHE_HCS_UTRLRDY (1U << 1)
@@ -38,7 +37,7 @@
 +	regs[0x98 / 4] = 0;
 +	regs[0x9c / 4] = 0;
 +	__asm__ volatile ("dsb sy" ::: "memory");
-+	regs[0x90 / 4] = 0x01;                  /* UICCMD: DME_GET */
++	regs[0x90 / 4] = 0x01;
 +	for (i = 0; i < 200000; i++) {
 +		is = regs[0x20 / 4];
 +		if (is & PSYCHE_UIC_DONE) {
@@ -57,54 +56,51 @@
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc, gcc, page_pa, phys;
++	vm_offset_t hc, gcc, page_pa;
 +	void *page;
 +	volatile uint32_t *regs;
-+	unsigned long long cap;
 +	uint32_t value, result;
++	unsigned long long cap;
 +	int i, ok;
 +
 +	printf("PSYCHE-UFS probe start\n");
 +	hc = ml_io_map(0x01d84000, 0x3000);
 +	gcc = ml_io_map(0x00177000, 0x1000);
-+	printf("PSYCHE-UFS mapped hc=%lx gcc=%lx\n",
-+	    (unsigned long)hc, (unsigned long)gcc);
 +	if (hc == 0 || gcc == 0) {
++		printf("PSYCHE-UFS map failed\n");
 +		return;
 +	}
 +	regs = (volatile uint32_t *)hc;
 +	cap = ((unsigned long long)regs[0x04 / 4] << 32) | regs[0];
 +	printf("PSYCHE-UFS ver=%08x cap=%016llx\n", regs[0x08 / 4], cap);
-+	printf("PSYCHE-UFS hcs=%08x hce=%x utrlba=%08x utrldbr=%08x\n",
-+	    regs[0x30 / 4], regs[0x34 / 4], regs[0x50 / 4], regs[0x58 / 4]);
-+	printf("PSYCHE-UFS gcc phy_gdscr=%08x ufs_axi=%08x aggr=%08x\n",
-+	    *(volatile uint32_t *)(gcc + 0x04),
-+	    *(volatile uint32_t *)(gcc + 0x18),
-+	    *(volatile uint32_t *)(gcc + 0xe4));
++	printf("PSYCHE-UFS hcs=%08x hce=%x rslr=%x rsmr=%x\n",
++	    regs[0x30 / 4], regs[0x34 / 4], regs[0x70 / 4], regs[0x78 / 4]);
 +
 +	page = IOMalloc(0x4000);
-+	printf("PSYCHE-UFS page=%lx\n", (unsigned long)page);
 +	if (page == NULL) {
++		printf("PSYCHE-UFS iomalloc failed\n");
 +		return;
 +	}
-+	phys = ml_vtophys((vm_offset_t)page);
-+	page_pa = phys;
-+	printf("PSYCHE-UFS pa=%llx\n", (unsigned long long)page_pa);
++	page_pa = ml_vtophys((vm_offset_t)page);
 +	bzero(page, 0x4000);
 +
 +	regs[0x34 / 4] = 0;                     /* HCE = 0 */
++	regs[0x70 / 4] = 0;                     /* UTRLRSR = 0 (stop UTRL) */
++	regs[0x78 / 4] = 0;                     /* UTMRLRSR = 0 (stop UTMR) */
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	for (i = 0; i < 200000; i++) {
 +		(void)regs[0x30 / 4];
 +	}
-+	printf("PSYCHE-UFS hce off hce=%x hcs=%x\n", regs[0x34 / 4], regs[0x30 / 4]);
++	printf("PSYCHE-UFS stopped hce=%x hcs=%x rslr=%x rsmr=%x\n",
++	    regs[0x34 / 4], regs[0x30 / 4], regs[0x70 / 4], regs[0x78 / 4]);
 +
-+	regs[0x50 / 4] = (uint32_t)page_pa;      /* UTRLBA */
++	regs[0x50 / 4] = (uint32_t)page_pa;     /* UTRLBA */
 +	regs[0x54 / 4] = (uint32_t)((unsigned long long)page_pa >> 32);
-+	regs[0x60 / 4] = (uint32_t)page_pa;      /* UTMRLBA */
++	regs[0x60 / 4] = (uint32_t)page_pa;     /* UTMRLBA */
 +	regs[0x64 / 4] = (uint32_t)((unsigned long long)page_pa >> 32);
 +	__asm__ volatile ("dsb sy" ::: "memory");
-+	printf("PSYCHE-UFS utrlba=%08x utmrba=%08x\n", regs[0x50 / 4], regs[0x60 / 4]);
++	printf("PSYCHE-UFS base pa=%llx rd=%08x/%08x\n",
++	    (unsigned long long)page_pa, regs[0x50 / 4], regs[0x60 / 4]);
 +
 +	regs[0x34 / 4] = 1;                     /* HCE = 1 */
 +	__asm__ volatile ("dsb sy" ::: "memory");
@@ -128,7 +124,7 @@
  void
  bsd_init(void)
  {
-@@ -579,6 +700,9 @@
+@@ -579,6 +696,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif

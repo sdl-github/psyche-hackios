@@ -3,7 +3,7 @@
 > 交接文档。回家后只需要告诉我一件事：**uefi-psyche 构建树的路径**（见 §3）。
 > 其余命令都已验证过，可直接照抄。
 
-状态时间点：`abdfb67`（2026-11-25）
+状态时间点：`b26c306`（2026-11-25）
 
 ---
 
@@ -18,7 +18,7 @@
 | 3. Payload | ✅ | payload 走 **vendor_boot** ramdisk 交付（见 §11） |
 | 4. DarwinBoot | ✅ | 校验 kernel/ADT 后退出 boot services（绿条） |
 | 5. 内核 | ✅ | MMU、平台专家、IOKit、Apple 平台 kext、**BSD 初始化**都过了 |
-| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；**UFS 块读已打通**（CAPACITY、LBA 0 的保护 MBR、LBA 1 的 `EFI PART`，§12.35），下一步解析 GPT 并发布 IOMedia |
+| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；UFS 块读、GPT、userdata 镜像（SHNGROOT + OS/SystemOS）都已验证（§12.35–12.37），只差 IOMedia 发布 |
 
 内核这一段的日志现在直接在**面板上**（`console_write` 钩子，§12.11），panic 时还会把
 msgbuf 尾部画出来（§12.12），不再需要靠猜。最近一次成功启动的末尾是：
@@ -1571,3 +1571,40 @@ host 侧校验（不需要设备）：
 
 所以镜像本身是对的。`fastboot flash userdata` 会覆盖整个 userdata
 （Android 的 /data 全丢），需要确认后执行。
+
+### 12.37 userdata 镜像刷入并回读验证
+
+```
+PSYCHE-UFS root SHNGROOT v=1 n=2        (OCR 把 N 读成 M)
+PSYCHE-UFS img=000000022f400000
+PSYCHE-UFS w0 OS off=100000
+PSYCHE-UFS w0 sz=16a408600
+PSYCHE-UFS w1 SystemOS off=16a600000
+PSYCHE-UFS w1 sz=c4e00000
+PSYCHE-UFS os gpt=20494645
+PSYCHE-UFS os nx=4253584e bs=1000
+PSYCHE-UFS sys nx=4253584e bs=1000
+```
+
+`fastboot flash userdata` 用 12 个 sparse 块、257 秒写完全部 8.74 GiB。
+设备回读的每个字段都与 host 侧 report 一致：
+
+- manifest：`SHNGROOT` v1、2 个窗口、`image_bytes = 0x22f400000`
+- OS 窗口：`off=0x100000`、`sz=0x16a408600`；窗口内的 GPT 头 `EFI ` 在 0x200，
+  APFS `NXSB` 在 0x4420（内部 GPT 的 LBA 0x22 × 512 + 0x20）
+- SystemOS 窗口：`off=0x16a600000`、`sz=0xc4e00000`；起点 +0x20 直接是 `NXSB`
+- 两个窗口的 APFS 块大小都是 0x1000
+
+存储这条线只剩最后一件事：**把这些窗口发布成 IOMedia**。内核现在仍停在
+`waiting on IOMedia`，因为还没有驱动把 userdata 分区和 SHNGROOT 窗口暴露给
+IOFamily。两条路：
+
+1. `NativeUfs` 的 window 模式：直接读 SHNGROOT，发布 userdata / OS / SystemOS
+   的 IOMedia，并做 VerifiedRoot 校验；缺的是 IOBlockStorageDevice / IOMedia
+   的原始符号绑定、VerifiedRoot 和 BootProgress
+2. UniXNU 的 source-storage runtime（`build-sheng-source-storage.py`）：用公共
+   IOStorageFamily 头编译 IOBlockStorageDevice 实现，需要签名的 root policy
+   （owner RSA-3072）和 `refer/IOStorageFamily` 的 7edb88fb pin
+
+下一步先确认 NativeUfs 重新加入构建后能否链接（`kits/VerifiedRoot` 已经在
+本快照里），再决定走哪条路。

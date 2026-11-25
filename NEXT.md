@@ -1505,3 +1505,48 @@ TYPE=1 状态，只是后者带了 `S1_MEMATTR`。§12.33 把 CBAR 当表基址�
 1. 用同一个 `ufs_command` 解析 LBA 1 的 GPT（header + entry array），找 `userdata`
 2. 读 `userdata` 的首块，确认分区表/文件系统入口
 3. 发布 IOMedia，让 APFS 认到根卷
+
+### 12.36 GPT 解析：userdata 的边界
+
+```
+PSYCHE-UFS cap ocs=0 last=1d387ff bs=1000
+PSYCHE-UFS gpt n=64 sz=128 ent=2
+PSYCHE-UFS ud lba=2ea400 n=1a4e3fb
+PSYCHE-UFS ud ocs=0 blk=dcd265be 7ed1e10d
+PSYCHE-UFS ud sb=42d632d1 4b81
+```
+
+- GPT：64 项 × 128 B，entry array 从 LBA 2 开始（与 4096 字节块对齐）
+- `userdata`：first LBA `0x2ea400`，块数 `0x1a4e3fb` → last LBA `0x1d387fa`
+  （`0x2ea400 + 0x1a4e3fb - 1`），容量 `112,988,237,824 B` ≈ **105.2 GiB**
+- 自洽校验：userdata 的 last 是 `0x1d387fa`，LUN 的 last LBA 是 `0x1d387ff`，
+  正好留 5 块给 backup GPT
+- 首块 `dcd265be 7ed1e10d`、偏移 1024 的 `42d632d1`：既不是 f2fs
+  （`f2f52010`）也不是 ext4（`0xef53`），是随机密文。Android 的 metadata
+  encryption（dm-default-key）把整个 userdata 加密，密钥在分区末尾 16 KiB。
+  这里不需要解密：UniXNU 的根卷镜像会直接覆盖 userdata
+  （`unixnu build userdata` 写 SHNGROOT + OS/SystemOS 窗口）
+
+下一步：给 `board.toml` 加 `[userdata]` 的 `first_lba/last_lba/lba_bytes`，
+先 `--dry-run` 看 21H461 的 `OS` 与 `Cryptex1,SystemOS` 两个窗口是否装得下
+105.2 GiB；确认容量后再决定覆盖 userdata（会清掉 Android 的 /data）。
+
+几何已经写进 `board.toml`：
+
+```toml
+[userdata]
+first_lba = 0x2ea400
+last_lba  = 0x1d387fa
+lba_bytes = 4096
+```
+
+根卷 UUID 用 profile 的 `root.os_volume_uuid`（21H461 是
+`04769D26-2CA0-4825-B443-E2E5F88300F2`），写进 `[payload.adt] root_match_volume_uuid`。
+`unixnu build userdata --dry-run`：
+
+```
+userdata: OS would be extracted from 044-76040-038.dmg (4918 MiB)
+userdata: SystemOS would be extracted from 044-76034-038.dmg (3150 MiB)
+```
+
+两个窗口合计约 8.1 GiB，105.2 GiB 的分区绰绰有余。

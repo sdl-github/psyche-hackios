@@ -64,3 +64,13 @@ unixnu = "../UniXNU"
 # passed as --unique-chip-id (or UNIXNU_UNIQUE_CHIP_ID) at payload time.
 chip_id = "0x8011"
 unique_chip_id = "required"
+# Root selection: the OS window's APFS volume UUID from the 21H461 profile.
+root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
+
+[userdata]
+# GPT entry "userdata" on LUN 0 (4096-byte logical blocks), read back with the
+# board UFS probe: first_lba + n - 1 = 0x1d387fa, five blocks before the LUN's
+# last LBA for the backup GPT. Capacity is 0x1a4e3fb * 4096 = 105.2 GiB.
+first_lba = 0x2ea400
+last_lba = 0x1d387fa
+lba_bytes = 4096

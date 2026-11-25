@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -564,6 +564,294 @@
+@@ -564,6 +564,341 @@
  }
  #endif
  
@@ -11,8 +11,8 @@
 +
 +/*
 + * psyche: UFS block reads work (EDL = block size, 4096-byte LUN 0 blocks,
-+ * one 4 KiB page per buffer).  Parse the GPT at LBA 1, walk the entry array
-+ * for "userdata", and read that partition's first block.
++ * one 4 KiB page per buffer).  After flashing the UniXNU userdata image,
++ * read its SHNGROOT manifest back and check the two APFS window headers.
 + */
 +static uint32_t
 +be32(const void *p)
@@ -72,6 +72,17 @@
 +		out[i] = (c >= 32 && c < 127 && e[0x39 + 2 * i] == 0) ? c : '.';
 +	}
 +	out[8] = 0;
++}
++
++static void
++copy_name(const uint8_t *p, char *out, int max)
++{
++	int i;
++
++	for (i = 0; i < max - 1 && p[i]; i++) {
++		out[i] = (p[i] >= 32 && p[i] < 127) ? p[i] : '.';
++	}
++	out[i] = 0;
 +}
 +
 +static void
@@ -174,7 +185,7 @@
 +	uint8_t rsp[16];
 +	uint8_t cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 +	uint32_t *d;
-+	uint64_t entlba, first = 0, last = 0;
++	uint64_t entlba, first = 0, last = 0, off0, off1, sz0, sz1;
 +	unsigned residual, bs, n, sz, per, b, o;
 +	char p0[9] = "--------";
 +	int ocs, i, found = 0;
@@ -271,20 +282,56 @@
 +		}
 +	}
 +
-+	if (found) {
-+		ocs = read_lba(r, ctrl, data, first, bs, &residual, rsp);
-+		d = (uint32_t *)data;
-+		printf("PSYCHE-UFS ud ocs=%d blk=%08x %08x\n",
-+		    ocs, d[0], d[1]);
-+		if (bs >= 2048) {
-+			printf("PSYCHE-UFS ud sb=%08x %04x\n",
-+			    le32((uint8_t *)d + 1024),
-+			    (unsigned)le32((uint8_t *)d + 0x438) & 0xffff);
-+		}
-+	} else {
++	if (!found) {
 +		printf("PSYCHE-UFS p0=%s\n", p0);
 +		printf("PSYCHE-UFS ud not found\n");
++		goto done;
 +	}
++
++	/* SHNGROOT manifest at the start of userdata. */
++	ocs = read_lba(r, ctrl, data, first, bs, &residual, rsp);
++	d = (uint32_t *)data;
++	{
++		char magic[9], w0[13], w1[13];
++
++		for (i = 0; i < 8; i++) {
++			magic[i] = ((char *)d)[i];
++		}
++		magic[8] = 0;
++		copy_name((uint8_t *)d + 24, w0, (int)sizeof(w0));
++		copy_name((uint8_t *)d + 152, w1, (int)sizeof(w1));
++		off0 = le64((uint8_t *)d + 24 + 32);
++		sz0  = le64((uint8_t *)d + 24 + 40);
++		off1 = le64((uint8_t *)d + 152 + 32);
++		sz1  = le64((uint8_t *)d + 152 + 40);
++		printf("PSYCHE-UFS root %s v=%u n=%u\n", magic,
++		    le32((uint8_t *)d + 8), le32((uint8_t *)d + 12));
++		printf("PSYCHE-UFS img=%08x%08x\n",
++		    le32((uint8_t *)d + 20), le32((uint8_t *)d + 16));
++		printf("PSYCHE-UFS w0 %s off=%llx\n", w0,
++		    (unsigned long long)off0);
++		printf("PSYCHE-UFS w0 sz=%llx\n", (unsigned long long)sz0);
++		printf("PSYCHE-UFS w1 %s off=%llx\n", w1,
++		    (unsigned long long)off1);
++		printf("PSYCHE-UFS w1 sz=%llx\n", (unsigned long long)sz1);
++	}
++
++	/* OS window: its own GPT at 0x200, APFS NXSB at 0x4420 (LBA 0x22). */
++	ocs = read_lba(r, ctrl, data, first + off0 / bs, bs, &residual, rsp);
++	d = (uint32_t *)data;
++	printf("PSYCHE-UFS os gpt=%08x\n",
++	    *(uint32_t *)((uint8_t *)d + 0x200));
++	ocs = read_lba(r, ctrl, data, first + off0 / bs + 4, bs,
++	    &residual, rsp);
++	d = (uint32_t *)data;
++	printf("PSYCHE-UFS os nx=%08x bs=%x\n",
++	    le32((uint8_t *)d + 0x420), le32((uint8_t *)d + 0x424));
++
++	/* SystemOS window: a bare APFS container, NXSB at offset 0x20. */
++	ocs = read_lba(r, ctrl, data, first + off1 / bs, bs, &residual, rsp);
++	d = (uint32_t *)data;
++	printf("PSYCHE-UFS sys nx=%08x bs=%x\n",
++	    le32((uint8_t *)d + 0x20), le32((uint8_t *)d + 0x24));
 +
 +done:
 +	IOFree(ctrl, 0x1000);
@@ -295,11 +342,11 @@
  void
  bsd_init(void)
  {
-@@ -582,6 +870,9 @@
+@@ -582,6 +917,9 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
-+	/* Board: parse the GPT and read the userdata partition's first block. */
++	/* Board: read the flashed SHNGROOT userdata image back. */
 +	psyche_ufs_probe();
 +
  #define DEBUG_BSDINIT 0

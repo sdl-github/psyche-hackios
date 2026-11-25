@@ -3,7 +3,7 @@
 > 交接文档。回家后只需要告诉我一件事：**uefi-psyche 构建树的路径**（见 §3）。
 > 其余命令都已验证过，可直接照抄。
 
-状态时间点：`59ea692`（2026-11-24）
+状态时间点：`abdfb67`（2026-11-25）
 
 ---
 
@@ -18,7 +18,7 @@
 | 3. Payload | ✅ | payload 走 **vendor_boot** ramdisk 交付（见 §11） |
 | 4. DarwinBoot | ✅ | 校验 kernel/ADT 后退出 boot services（绿条） |
 | 5. 内核 | ✅ | MMU、平台专家、IOKit、Apple 平台 kext、**BSD 初始化**都过了 |
-| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；UFS 已能读寄存器（§12.16），块设备发布仍缺工具链（§12.15） |
+| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；**UFS 块读已打通**（CAPACITY、LBA 0 的保护 MBR、LBA 1 的 `EFI PART`，§12.35），下一步解析 GPT 并发布 IOMedia |
 
 内核这一段的日志现在直接在**面板上**（`console_write` 钩子，§12.11），panic 时还会把
 msgbuf 尾部画出来（§12.12），不再需要靠猜。最近一次成功启动的末尾是：
@@ -30,7 +30,7 @@ waiting on <dict ... IOProviderClass=IOMedia ... Content=Apple_IFS ...>
 ```
 
 也就是「只差一个块设备」。UFS 的寄存器/链路状态已经读出来了（§12.16），
-但 UIC 命令需要自己初始化控制器才能执行（§12.21）。
+UIC 命令需要自己初始化控制器才能执行（§12.21）；块读本身已经通了（§12.35）。
 
 ---
 
@@ -1436,3 +1436,72 @@ banks = 0x4a = 74
 1. 读 `0x83xxx` 附近的原始值（非 0 才有意义）
 2. 写 `0x8c00+4*bank`（`CBA2R` 一类）验证可写并读回
 3. 只有确认 `SCTLR` 位置后，才写 0 并检查"原始非 0 → 写后 0"
+
+### 12.35 块读真正打通：三处真因，SMMU 是虚惊
+
+```
+PSYCHE-UFS smmu sctlr3=9f00e0 cbar3=1f000
+PSYCHE-UFS pa ctrl=c48c7000 data=c4beb000
+PSYCHE-UFS ready rsr=1 hcs=10f
+PSYCHE-UFS cap ocs=0 res=0
+PSYCHE-UFS cap last=1d387ff bs=1000
+PSYCHE-UFS lba0 ocs=0 res=0
+PSYCHE-UFS lba0 rsp=21/00/00
+PSYCHE-UFS lba0 mbr=55aa type=ee
+PSYCHE-UFS lba1 ocs=0 res=0
+PSYCHE-UFS lba1 rsp=21/00/00
+PSYCHE-UFS lba1 sig=20494645 54524150
+PSYCHE-UFS probe done
+```
+
+`20494645 54524150` 就是 `EFI PART`；LBA 0 的 `55aa` / `type=ee` 是保护性 MBR。
+UTRD → 门铃 → 完成 → PRDT DMA → 数据，这条通路到这里才算真正闭合。
+CAPACITY 同时给出 LUN 0 的容量：`(last+1) * 4096 = 0x1d38800000`，约 116.9 GiB。
+
+三处真因，按发现顺序：
+
+1. **COMMAND UPIU 的 Expected Data Transfer Length（偏移 12..15）从来没填。**
+   从 §12.28 起每一版都只写 CDB（偏移 16 起），`bzero` 把 EDL 留成 0。
+   可工作的两份实现都写它：`NativeUfs.cpp` 是 `be32(ucd + 12, length)`，
+   UEFI `UfsDxe.c` 是 `dlen = ScsiCmd->DataLen; CopyMem(&tsf[0], &dlen, 4)`。
+   EDL=0 时设备照样回 Success/GOOD，但一个字节都不发。
+2. **LUN 0 的逻辑块是 4096 字节，不是 512。**
+   READ CAPACITY(10) 回 `last=1d387ff bs=1000`。READ(10) 的 1 block 必须配
+   EDL=4096、PRDT 长度 4096、4 KiB 缓冲；拿 512 去读，CDB 的 1 block 和 EDL
+   对不上，设备同样回 GOOD 但不发数据。`NativeUfs` 里
+   `if (blockSize[0] != 4096) panic(...)` 就是这个原因。
+3. **4 KiB 页下 `IOMalloc(0x4000)` 的 `+0x2000` 不保证物理连续。**
+   §12.30 只解决了"页内偏移线性"，没有说"跨页连续"。数据缓冲放到
+   `page_pa + 0x2000` 后 PRDT 指到了别的物理页，连 8 字节的 CAPACITY 都读不回来
+   （`cap last=0 bs=0` 那一轮）。改成 control 和 data 各一个
+   `IOMalloc(0x1000)`、PRDT 用 `ml_vtophys(data)` 后一次命中。
+
+**撤回 §12.31–12.34 的 SMMU 结论。** 两条 stream 本来就是 bootloader 留好的
+bypass 上下文，只是 S2CR 的形态容易误读：
+
+- `S2CR[3]=3`、`S2CR[2]=2`：TYPE=0（translate），CBNDX=3 / 2，看上去在翻译
+- `SCTLR(0x83000 / 0x82000)=0x9f00e0`：**M=0**，stage 1 关闭
+- `CBAR(0x100c)=0x1f000`：不是 stage-2 表基址，而是属性字：
+  `TYPE=bits[17:16]=1` → **S1 trans / S2 bypass**，`S1_MEMATTR=0xF`，`VMID=0`
+- `CBA2R=1`：`VA64`
+
+`CBAR=0x10000`（`SmmuTakeover.h` 的 bypass 写法）与 `0x1f000` 是同一个
+TYPE=1 状态，只是后者带了 `S1_MEMATTR`。§12.33 把 CBAR 当表基址，才推出
+"SMMU-500 几何不对"；§12.34 的三步自检就算做了，也会立刻读到本来非 0 的
+`SCTLR`（`0x9f00e0`）。
+
+两条方法论修正，值得记住：
+
+- **Response UPIU 的 residual 是 DW3（偏移 12..15，big-endian u32）**，
+  不是字节 8..9（那是 EHS/DeviceInfo/DataSegLen）。之前打印的 "residual=0"
+  读的是错字段；而且这块设备在成功路径上也一律报 0，
+  **不能拿 residual 判断设备和控制器之间传了多少字节**。
+- **"命令完成"这个假成功出现了三次**：EDL=0、块长 512 vs 4096、
+  错误页地址，都能给出 `ocs=0 / res=0 / status GOOD`。以后任何 DMA 读，
+  必须同时验证目标缓冲的内容。
+
+下一步（存储这条线）：
+
+1. 用同一个 `ufs_command` 解析 LBA 1 的 GPT（header + entry array），找 `userdata`
+2. 读 `userdata` 的首块，确认分区表/文件系统入口
+3. 发布 IOMedia，让 APFS 认到根卷

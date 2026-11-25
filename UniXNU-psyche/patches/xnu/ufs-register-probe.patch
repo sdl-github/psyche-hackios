@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -563,6 +563,95 @@
+@@ -563,6 +563,107 @@
  }
  #endif
  
@@ -10,29 +10,36 @@
 +extern void IOFree(void *address, vm_size_t size);
 +
 +/*
-+ * psyche: read LBA 0 and LBA 1 to confirm the GPT (protective MBR 0xEE entry,
-+ * then the EFI PART signature). Same UTRD/UCD/PRDT recipe as the first read.
++ * psyche: read LBA 0 and LBA 1 and check whether the data actually lands.
++ * Each buffer's physical address is looked up on its own: a kernel allocation
++ * is not guaranteed to be physically contiguous across a 4 KiB boundary, so
++ * page_pa + offset is not the address of a later buffer.
 + */
 +static void
-+flush_line(void *p, unsigned bytes)
++clean_inval(void *p, unsigned bytes)
 +{
 +	uintptr_t a = (uintptr_t)p & ~(uintptr_t)63;
-+	for (; bytes; bytes -= 64, a += 64) {
++
++	while (bytes) {
 +		__asm__ volatile ("dc civac, %0" :: "r" ((void *)a) : "memory");
++		a += 64;
++		bytes = bytes > 64 ? bytes - 64 : 0;
 +	}
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +}
 +
 +static int
-+read_block(volatile uint32_t *r, void *page, uint64_t pa, uint64_t lba)
++read_block(volatile uint32_t *r, void *page, uint64_t lba)
 +{
 +	uint32_t *utrd = (uint32_t *)page;
-+	uint8_t *ucd = (uint8_t *)page + 0x800, *data = (uint8_t *)page + 0xe00;
-+	uint64_t ucd_pa = pa + 0x800, dpa = pa + 0xe00;
++	uint8_t *ucd = (uint8_t *)page + 0x800;
++	uint8_t *data = (uint8_t *)page + 0xe00;
++	uint64_t ucd_pa = (uint64_t)ml_vtophys((vm_offset_t)ucd);
++	uint64_t dpa = (uint64_t)ml_vtophys((vm_offset_t)data);
 +	uint32_t *prd = (uint32_t *)(ucd + 1024);
 +	int i;
 +
-+	bzero(ucd, 0xc00);
++	bzero(ucd, 0x800);
 +	ucd[0] = 0x01; ucd[1] = 0x40; ucd[2] = 0; ucd[3] = 1;
 +	ucd[16] = 0x28; ucd[17] = 0;
 +	ucd[18] = (uint8_t)(lba >> 24); ucd[19] = (uint8_t)(lba >> 16);
@@ -45,36 +52,40 @@
 +	utrd[4] = (uint32_t)ucd_pa; utrd[5] = (uint32_t)(ucd_pa >> 32);
 +	utrd[6] = (512U / 4) | ((512U / 4) << 16);
 +	utrd[7] = 1U | ((1024U / 4) << 16);
-+	flush_line(page, 0x1000);
++	clean_inval(page, 0x1000);
 +
 +	r[0x58/4] = 1;
 +	for (i = 0; i < 4000000; i++) if (r[0x20/4] & 1) break;
 +	if (!(r[0x20/4] & 1)) return -1;
 +	r[0x20/4] = 1;
-+	__asm__ volatile ("dc ivac, %0" :: "r" (data) : "memory");
-+	__asm__ volatile ("dsb sy" ::: "memory");
++	clean_inval(data, 512);
 +	return utrd[2] & 0xff;
 +}
 +
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc, pa; void *page; volatile uint32_t *r;
++	vm_offset_t hc; void *page; volatile uint32_t *r;
 +	uint8_t *data; int i, ocs;
++	uint32_t is, utrd2;
 +
 +	hc = ml_io_map(0x01d84000, 0x3000);
 +	if (!hc) { printf("PSYCHE-UFS map failed\n"); return; }
 +	r = (volatile uint32_t *)hc;
 +	page = IOMalloc(0x4000);
 +	if (!page) { printf("PSYCHE-UFS iomalloc failed\n"); return; }
-+	pa = ml_vtophys((vm_offset_t)page);
 +	bzero(page, 0x4000);
 +	data = (uint8_t *)page + 0xe00;
++	printf("PSYCHE-UFS pa utrd=%llx ucd=%llx data=%llx\n",
++	    (unsigned long long)ml_vtophys((vm_offset_t)page),
++	    (unsigned long long)ml_vtophys((vm_offset_t)((uint8_t *)page + 0x800)),
++	    (unsigned long long)ml_vtophys((vm_offset_t)data));
 +
 +	r[0x24/4] = 0; r[0x60/4] = 0;
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	for (i = 0; i < 200000; i++) if (!(r[0x60/4] & 1)) break;
-+	r[0x50/4] = (uint32_t)pa; r[0x54/4] = (uint32_t)((unsigned long long)pa >> 32);
++	r[0x50/4] = (uint32_t)ml_vtophys((vm_offset_t)page);
++	r[0x54/4] = (uint32_t)((unsigned long long)ml_vtophys((vm_offset_t)page) >> 32);
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	r[0x20/4] = r[0x20/4];
 +	r[0x60/4] = 1;
@@ -82,13 +93,14 @@
 +	for (i = 0; i < 4000000; i++)
 +		if ((r[0x60/4] & 1) && ((r[0x30/4] & 3) == 3)) break;
 +
-+	ocs = read_block(r, page, (uint64_t)pa, 0);
-+	printf("PSYCHE-UFS lba0 ocs=%d mbr=%08x %08x %08x %08x\n", ocs,
-+	    *(uint32_t *)(data + 0x1be), *(uint32_t *)(data + 0x1c2),
-+	    *(uint32_t *)(data + 0x1c6), *(uint32_t *)(data + 0x1ca));
-+	ocs = read_block(r, page, (uint64_t)pa, 1);
-+	printf("PSYCHE-UFS lba1 ocs=%d sig=%08x %08x\n", ocs,
-+	    *(uint32_t *)data, *(uint32_t *)(data + 4));
++	ocs = read_block(r, page, 0);
++	printf("PSYCHE-UFS lba0 ocs=%d mbr=%08x %08x\n", ocs,
++	    *(uint32_t *)(data + 0x1be), *(uint32_t *)(data + 0x1c2));
++	ocs = read_block(r, page, 1);
++	is = r[0x20/4];
++	utrd2 = ((uint32_t *)page)[2];
++	printf("PSYCHE-UFS lba1 ocs=%d sig=%08x %08x is=%x u2=%x\n", ocs,
++	    *(uint32_t *)data, *(uint32_t *)(data + 4), is, utrd2);
 +	IOFree(page, 0x4000);
 +	printf("PSYCHE-UFS probe done\n");
 +}
@@ -96,12 +108,12 @@
  void
  bsd_init(void)
  {
-@@ -579,6 +668,9 @@
+@@ -579,6 +680,9 @@
  #if (DEVELOPMENT || DEBUG)
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
 +
-+	/* Board: confirm the GPT by reading LBA 0 and LBA 1. */
++	/* Board: read LBA 0/1 and check whether the data lands. */
 +	psyche_ufs_probe();
  
  #define DEBUG_BSDINIT 0

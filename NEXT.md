@@ -1290,3 +1290,29 @@ RESPONSE UPIU）确实通了，但**数据没有落到我们的缓冲区**。
 
 下次先把 residual 与 `IS.UTRCS` 之后的 `utrd[2]` 完整打出来，再用 `civac` 整个 512 字节
 重新读一次。
+
+### 12.30 关键发现：`ml_vtophys` 是页粒度
+
+```
+PSYCHE-UFS pa utrd=4beb000 ucd=4beb000 data=…      ← ucd 与 utrd 的 PA 相同
+```
+
+`ml_vtophys()` 返回的是**页基址**（不含页内偏移），所以：
+
+- ✅ 正确做法：`page_pa = ml_vtophys(page)`，然后 `ucd_pa = page_pa + 0x800`、
+  `data_pa = page_pa + 0xe00`（三个缓冲区都在**同一页**内，页内偏移线性）
+- ❌ 错误做法：对每个缓冲分别调 `ml_vtophys`（§12.30 这一版就是错的，UCD 会被当成
+  UTRD 解析）
+- ❌ 也不能假设"跨页连续"：`IOMalloc` 的第二个页可能不连续
+
+另外这一版把命令后的 `dc civac` 用在数据缓冲上也是错的：`civac` = **clean**+invalidate，
+会把 CPU 里脏的零行写回、覆盖设备刚写的 DMA 数据；DMA 完成后只能用 `dc ivac`
+（只无效化）。驱动里对应的是 `cacheInvalidate`。
+
+### 数据路径仍未打通：下一步的三个具体检查
+
+1. 回到 `page_pa + offset` 寻址，命令后用 **`dc ivac`** 覆盖整个 512 字节
+2. 把 RESPONSE UPIU 的 **residual**（byte 8..9）和 UTRD dword2（OCS）完整打出来：
+   residual=512 就说明根本没传输，residual=0 才说明设备认为传了
+3. 若 residual=0 而数据仍为 0：怀疑 **PRDT 位置**（`kPrdtOffset=1024` 是否超出控制器
+   读取的 UCD 长度）或 **LUN** 不对（`userdata` 可能不在 LUN 0）

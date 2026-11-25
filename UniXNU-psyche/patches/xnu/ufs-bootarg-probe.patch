@@ -20,10 +20,10 @@
 +		psyche_ufs_inspect_now();
 +	}
 +
-+	/* Board: stop the firmware request queue and read it back; no takeover yet. */
++	/* Board: take the request queue over with a 16 KiB list, no commands yet. */
 +	{
-+		extern void psyche_ufs_queue_probe(void);
-+		psyche_ufs_queue_probe();
++		extern void psyche_ufs_takeover_probe(void);
++		psyche_ufs_takeover_probe();
 +	}
 +
  #define DEBUG_BSDINIT 0

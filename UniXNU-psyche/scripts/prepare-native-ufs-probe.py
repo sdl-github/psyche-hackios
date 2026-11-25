@@ -76,6 +76,54 @@ SMMU_MARK = 'psyche: streams 0xe0/0x4e0'
 ROOT_PROBE_MARK = 'psyche_ufs_root_probe'
 DMA_PROBE_MARK = 'psyche_ufs_dma_probe'
 QUEUE_PROBE_MARK = 'psyche_ufs_queue_probe'
+TAKEOVER_PROBE_MARK = 'psyche_ufs_takeover_probe'
+TAKEOVER_PROBE = '''
+
+static IOBufferMemoryDescriptor *g_psycheTakeoverDma;
+
+extern "C" void
+psyche_ufs_takeover_probe (void)
+{
+  OSSharedPtr<IOMemoryMap> hcMap;
+  uintptr_t hc = mapPhys (UFS_HC_BASE, UFS_HC_SIZE, hcMap);
+  if (!hc) {
+    IOLog ("NATIVE_UFS takeover: hc map failed\\n");
+    return;
+  }
+  if (!g_psycheTakeoverDma) {
+    g_psycheTakeoverDma = IOBufferMemoryDescriptor::inTaskWithOptions (
+        kernel_task,
+        static_cast<IOOptionBits> (kIODirectionInOut) |
+            static_cast<IOOptionBits> (kIOMemoryPhysicallyContiguous) |
+            static_cast<IOOptionBits> (kIOMemoryMapperNone),
+        0x4000, 4096);
+  }
+  if (!g_psycheTakeoverDma) {
+    IOLog ("NATIVE_UFS takeover: dma allocation failed\\n");
+    return;
+  }
+  uint8_t *virt = static_cast<uint8_t *> (g_psycheTakeoverDma->getBytesNoCopy ());
+  bzero (virt, 0x4000);
+  cacheCivac (virt, 0x4000);
+  uint64_t phys = g_psycheTakeoverDma->getPhysicalSegment (0, nullptr, kIOMemoryMapperNone);
+  write32 (hc, 0x60, 0);
+  for (unsigned index = 0; index < 200000; ++index) {
+    if (!(read32 (hc, 0x60) & 1)) break;
+  }
+  write32 (hc, 0x50, static_cast<uint32_t> (phys));
+  write32 (hc, 0x54, static_cast<uint32_t> (phys >> 32));
+  __asm__ volatile ("dsb sy" ::: "memory");
+  write32 (hc, 0x60, 1);
+  uint32_t hcs = 0, rsr = 0;
+  for (unsigned index = 0; index < 200000; ++index) {
+    hcs = read32 (hc, 0x30);
+    rsr = read32 (hc, 0x60);
+    if ((hcs & 2) && (rsr & 1)) break;
+  }
+  IOLog ("NATIVE_UFS takeover: phys=%llx hcs=%08x rsr=%08x utrlba=%08x\\n",
+         (unsigned long long) phys, hcs, rsr, read32 (hc, 0x50));
+}
+'''
 QUEUE_PROBE = '''
 
 extern "C" void
@@ -215,6 +263,9 @@ def main():
         changed = True
     if QUEUE_PROBE_MARK not in text:
         text += QUEUE_PROBE
+        changed = True
+    if TAKEOVER_PROBE_MARK not in text:
+        text += TAKEOVER_PROBE
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

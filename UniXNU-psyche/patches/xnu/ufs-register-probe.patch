@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -564,6 +564,212 @@
+@@ -564,6 +564,294 @@
  }
  #endif
  
@@ -10,20 +10,10 @@
 +extern void IOFree(void *address, vm_size_t size);
 +
 +/*
-+ * psyche: the UFS streams are already in the bootloader's bypass context
-+ * (SCTLR.M=0, CBAR.TYPE=1), so the block path is plain DMA.  Control and data
-+ * live in two separate 4 KiB allocations: this kernel uses 4 KiB pages, so an
-+ * offset into a larger IOMalloc is not guaranteed to be physically contiguous.
-+ * LUN 0 uses 4096-byte blocks; read the block size from READ CAPACITY(10).
++ * psyche: UFS block reads work (EDL = block size, 4096-byte LUN 0 blocks,
++ * one 4 KiB page per buffer).  Parse the GPT at LBA 1, walk the entry array
++ * for "userdata", and read that partition's first block.
 + */
-+static uint32_t *g_sm;
-+
-+static uint32_t
-+sm_r32(unsigned off)
-+{
-+	return *(volatile uint32_t *)((uint8_t *)g_sm + off);
-+}
-+
 +static uint32_t
 +be32(const void *p)
 +{
@@ -31,6 +21,57 @@
 +
 +	return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
 +	    ((uint32_t)b[2] << 8) | b[3];
++}
++
++static uint32_t
++le32(const void *p)
++{
++	const uint8_t *b = (const uint8_t *)p;
++
++	return (uint32_t)b[0] | ((uint32_t)b[1] << 8) |
++	    ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
++}
++
++static uint64_t
++le64(const void *p)
++{
++	const uint8_t *b = (const uint8_t *)p;
++
++	return (uint64_t)b[0] | ((uint64_t)b[1] << 8) |
++	    ((uint64_t)b[2] << 16) | ((uint64_t)b[3] << 24) |
++	    ((uint64_t)b[4] << 32) | ((uint64_t)b[5] << 40) |
++	    ((uint64_t)b[6] << 48) | ((uint64_t)b[7] << 56);
++}
++
++static int
++name_userdata(const uint8_t *e)
++{
++	static const char want[] = "userdata";
++	int i;
++
++	for (i = 0; i < 8; i++) {
++		uint8_t c = e[0x38 + 2 * i];
++		if (c >= 'A' && c <= 'Z') {
++			c += 'a' - 'A';
++		}
++		if (e[0x39 + 2 * i] != 0 || c != (uint8_t)want[i]) {
++			return 0;
++		}
++	}
++	return e[0x38 + 16] == 0 && e[0x38 + 17] == 0;
++}
++
++static void
++name_ascii(const uint8_t *e, char *out)
++{
++	int i;
++
++	for (i = 0; i < 8; i++) {
++		uint8_t c = e[0x38 + 2 * i];
++
++		out[i] = (c >= 32 && c < 127 && e[0x39 + 2 * i] == 0) ? c : '.';
++	}
++	out[8] = 0;
 +}
 +
 +static void
@@ -73,7 +114,6 @@
 +	int i;
 +
 +	bzero(ucd, 0x800);
-+	/* COMMAND UPIU: host read, LUN 0, tag 1. */
 +	ucd[0] = 0x01; ucd[1] = 0x40; ucd[2] = 0; ucd[3] = 1;
 +	ucd[12] = (uint8_t)(length >> 24); ucd[13] = (uint8_t)(length >> 16);
 +	ucd[14] = (uint8_t)(length >> 8); ucd[15] = (uint8_t)length;
@@ -103,7 +143,6 @@
 +		return -1;
 +	}
 +	r[0x20 / 4] = 1;
-+	/* DMA is done: invalidate only, never clean dirty lines back. */
 +	dc_ivac(data, length);
 +	dc_ivac(ucd + 512, 64);
 +	for (i = 0; i < 16; i++) {
@@ -113,32 +152,39 @@
 +	return utrd[2] & 0xff;
 +}
 +
++static int
++read_lba(volatile uint32_t *r, void *ctrl, void *data, uint64_t lba,
++    unsigned length, unsigned *residual, uint8_t *rsp)
++{
++	uint8_t cdb[10];
++
++	cdb[0] = 0x28; cdb[1] = 0;
++	cdb[2] = (uint8_t)(lba >> 24); cdb[3] = (uint8_t)(lba >> 16);
++	cdb[4] = (uint8_t)(lba >> 8);  cdb[5] = (uint8_t)lba;
++	cdb[6] = 0; cdb[7] = 0; cdb[8] = 1; cdb[9] = 0;
++	return ufs_command(r, ctrl, data, cdb, 10, length, residual, rsp);
++}
++
 +static void
 +psyche_ufs_probe(void)
 +{
-+	vm_offset_t hc, sm, ctrl_pa, data_pa;
++	vm_offset_t hc, ctrl_pa, data_pa;
 +	void *ctrl, *data;
 +	volatile uint32_t *r;
 +	uint8_t rsp[16];
 +	uint8_t cap[10] = { 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-+	uint8_t rd[10];
 +	uint32_t *d;
-+	unsigned residual, bs;
-+	uint64_t lba;
-+	int ocs, i, pass;
++	uint64_t entlba, first = 0, last = 0;
++	unsigned residual, bs, n, sz, per, b, o;
++	char p0[9] = "--------";
++	int ocs, i, found = 0;
 +
 +	hc = ml_io_map(0x01d84000, 0x3000);
-+	sm = ml_io_map(0x15000000, 0xd0000);
 +	if (!hc) {
 +		printf("PSYCHE-UFS hc map failed\n");
 +		return;
 +	}
 +	r = (volatile uint32_t *)hc;
-+	if (sm) {
-+		g_sm = (uint32_t *)(uintptr_t)sm;
-+		printf("PSYCHE-UFS smmu sctlr3=%x cbar3=%x\n",
-+		    sm_r32(0x83000), sm_r32(0x100c));
-+	}
 +
 +	ctrl = IOMalloc(0x1000);
 +	data = IOMalloc(0x1000);
@@ -150,7 +196,7 @@
 +	bzero(data, 0x1000);
 +	ctrl_pa = ml_vtophys((vm_offset_t)ctrl);
 +	data_pa = ml_vtophys((vm_offset_t)data);
-+	printf("PSYCHE-UFS pa ctrl=%x data=%x\n",
++	printf("PSYCHE-UFS ctrl=%x data=%x\n",
 +	    (unsigned)ctrl_pa, (unsigned)data_pa);
 +
 +	/* Take the request list over without touching HCE. */
@@ -172,39 +218,75 @@
 +			break;
 +		}
 +	}
-+	printf("PSYCHE-UFS ready rsr=%x hcs=%x\n",
-+	    r[0x60 / 4], r[0x30 / 4]);
 +
-+	/* READ CAPACITY(10): last LBA and logical block size, both big-endian. */
 +	ocs = ufs_command(r, ctrl, data, cap, 10, 8, &residual, rsp);
 +	d = (uint32_t *)data;
-+	printf("PSYCHE-UFS cap ocs=%d res=%u\n", ocs, residual);
-+	printf("PSYCHE-UFS cap last=%x bs=%x\n", be32(d), be32((uint8_t *)d + 4));
++	printf("PSYCHE-UFS cap ocs=%d last=%x bs=%x\n",
++	    ocs, be32(d), be32((uint8_t *)d + 4));
 +	bs = be32((uint8_t *)d + 4);
 +	if (bs < 512 || bs > 4096) {
-+		bs = 4096;
++		goto done;
 +	}
 +
-+	for (pass = 0; pass < 2; pass++) {
-+		lba = pass;
-+		rd[0] = 0x28; rd[1] = 0;
-+		rd[2] = (uint8_t)(lba >> 24); rd[3] = (uint8_t)(lba >> 16);
-+		rd[4] = (uint8_t)(lba >> 8);  rd[5] = (uint8_t)lba;
-+		rd[6] = 0; rd[7] = 0; rd[8] = 1; rd[9] = 0;
-+		ocs = ufs_command(r, ctrl, data, rd, 10, bs, &residual, rsp);
++	/* GPT header at LBA 1. */
++	ocs = read_lba(r, ctrl, data, 1, bs, &residual, rsp);
++	d = (uint32_t *)data;
++	if (ocs != 0 || d[0] != 0x20494645) {
++		printf("PSYCHE-UFS gpt bad ocs=%d sig=%08x\n", ocs, d[0]);
++		goto done;
++	}
++	entlba = le64((uint8_t *)d + 0x48);
++	n = le32((uint8_t *)d + 0x50);
++	sz = le32((uint8_t *)d + 0x54);
++	printf("PSYCHE-UFS gpt n=%u sz=%u ent=%x\n",
++	    n, sz, (unsigned)entlba);
++	if (sz != 128 || n == 0 || n > 128 || entlba == 0) {
++		goto done;
++	}
++
++	per = bs / sz;
++	for (b = 0; b < n && !found; b += per) {
++		ocs = read_lba(r, ctrl, data, entlba + b / per, bs,
++		    &residual, rsp);
++		if (ocs != 0) {
++			printf("PSYCHE-UFS gpt read ocs=%d\n", ocs);
++			break;
++		}
 +		d = (uint32_t *)data;
-+		printf("PSYCHE-UFS lba%d ocs=%d res=%u\n", pass, ocs, residual);
-+		printf("PSYCHE-UFS lba%d rsp=%02x/%02x/%02x\n", pass,
-+		    rsp[0], rsp[4], rsp[5]);
-+		if (pass == 0) {
-+			printf("PSYCHE-UFS lba0 mbr=%02x%02x type=%02x\n",
-+			    ((uint8_t *)d)[0x1fe], ((uint8_t *)d)[0x1ff],
-+			    ((uint8_t *)d)[0x1c2]);
-+		} else {
-+			printf("PSYCHE-UFS lba1 sig=%08x %08x\n", d[0], d[1]);
++		for (o = 0; o + sz <= bs && b + o / sz < n; o += sz) {
++			uint8_t *e = (uint8_t *)d + o;
++
++			if (b == 0 && o == 0) {
++				name_ascii(e, p0);
++			}
++			if (!name_userdata(e)) {
++				continue;
++			}
++			first = le64(e + 0x20);
++			last = le64(e + 0x28);
++			printf("PSYCHE-UFS ud lba=%x n=%x\n",
++			    (unsigned)first, (unsigned)(last - first + 1));
++			found = 1;
++			break;
 +		}
 +	}
 +
++	if (found) {
++		ocs = read_lba(r, ctrl, data, first, bs, &residual, rsp);
++		d = (uint32_t *)data;
++		printf("PSYCHE-UFS ud ocs=%d blk=%08x %08x\n",
++		    ocs, d[0], d[1]);
++		if (bs >= 2048) {
++			printf("PSYCHE-UFS ud sb=%08x %04x\n",
++			    le32((uint8_t *)d + 1024),
++			    (unsigned)le32((uint8_t *)d + 0x438) & 0xffff);
++		}
++	} else {
++		printf("PSYCHE-UFS p0=%s\n", p0);
++		printf("PSYCHE-UFS ud not found\n");
++	}
++
++done:
 +	IOFree(ctrl, 0x1000);
 +	IOFree(data, 0x1000);
 +	printf("PSYCHE-UFS probe done\n");
@@ -213,11 +295,11 @@
  void
  bsd_init(void)
  {
-@@ -582,6 +788,9 @@
+@@ -582,6 +870,9 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
-+	/* Board: READ CAPACITY then LBA 0/1 with the LUN's real block size. */
++	/* Board: parse the GPT and read the userdata partition's first block. */
 +	psyche_ufs_probe();
 +
  #define DEBUG_BSDINIT 0

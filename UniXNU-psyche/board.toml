@@ -19,7 +19,7 @@ config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
 # An explicit list replaces the arch profile's default, so every arch entry is
 # repeated here; the UFS driver is appended after the base archives.
-archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "build-mockfs-fixture.py", "build-libpthread-kernel.py", "component:ShengUfs", "build-storage-bindings.py"]
+archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "build-mockfs-fixture.py", "build-libpthread-kernel.py", "prepare-native-ufs-probe.py", "component:ShengUfs", "build-storage-bindings.py"]
 
 [device_tree]
 source = "device:dts/psyche.dtsi"

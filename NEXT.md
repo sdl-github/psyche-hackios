@@ -1376,3 +1376,37 @@ TLBI + 校验回读）；我们的缓冲在 `0xc4be2000`（<4 GiB），bypass �
 
 注意：bypass 是**全局**改动（会影响该 stream 上其它设备），所以只在探针里做、并且记录；
 真正接驱动时应像 `NativeUfs` 一样只接管自己的 stream。
+
+### 12.33 直接改 S2CR + SCTLR 没有奏效（几何与驱动假设不符）
+
+```
+PSYCHE-UFS smmu idr0=c4c017e57 idr1=8000004a idr2=5111
+PSYCHE-UFS smmu pages=128 banks=74
+PSYCHE-UFS smmu sctlr=0 at 83000       ← 我们写在 (pages+bank)*4096 = 0x83000
+PSYCHE-UFS smmu cbar=10000 cba2r=1     ← 回读都正常
+PSYCHE-UFS smmu s2cr3=3 s2cr2=3        ← 两条 stream 都指向 bank 3
+PSYCHE-UFS lba1 ocs=0 sig=00000000 00000000   ← 数据仍然是 0
+```
+
+两个要点：
+
+1. 这块 SMMU 的几何是 **pages=128、banks=74**，`(pages + banks) * 4096 = 0x328000`，
+   远超 `SmmuTakeover.h` 里 `planUfsSmmuBank` 接受的 `0xd0000` 窗口——
+   **驱动自己会以 "unsupported SMMU geometry" 拒绝这块 SMMU**。也就是说 sheng 的 SMMU
+   与 psyche 这颗不是同一形态，参考实现不能照搬。
+2. 我们把 `SCTLR` 写到 `0x83000`（按 `(pages+bank)*4096` 推出来的），回读是 0，但 SMMU-500
+   的 context bank 寄存器块布局未必是"页数 + bank 序号"这种排法；写错位置会得到"看起来成功"
+   的回读，实际没改到。
+
+结论：**bypass 这条路在本板上需要先弄清 SMMU-500 的 context bank 寄存器排布**
+（`IDR1.CB`、`CBARn/CBA2Rn` 的实际偏移、以及是否需要 TLBI），不能靠推算。
+
+下一步建议（按代价）：
+
+1. **不改 SMMU，改走映射**：给 UFS 的 stream 建一个 stage-1 表，把我们那一页的物理地址
+   映射到控制器使用的 IOVA（`NativeUfs` 的 wifi 上下文就是这么做的，代码在 hostBringUp 里）
+2. 或者：**先把 SMMU 的寄存器图弄清**——逐个 dump CBARn/CBA2Rn（n=0..73）找出哪些被占用、
+   哪些的 SCTLR=0，再决定能不能安全复用
+3. 或者：接受 UFS 暂时不通，转向其它能推进的部分（根卷这条线依赖它）
+
+设备无残留风险：SMMU 的改动只在我们的探针里、每次启动重写；数据仍为 0，没有破坏任何东西。

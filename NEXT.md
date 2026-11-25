@@ -1550,3 +1550,24 @@ userdata: SystemOS would be extracted from 044-76034-038.dmg (3150 MiB)
 ```
 
 两个窗口合计约 8.1 GiB，105.2 GiB 的分区绰绰有余。
+
+实际构建（`unixnu build userdata`）产物：
+
+```
+image    9382658048 B (8.74 GiB)   sha256 fd43ee7035ce185c...
+manifest                            sha256 bc908a6cf6649105...
+OS       6077580800 B @ 0x100000     sha256 e5634d04a8ac35f0...
+SystemOS 3303014400 B @ 0x16a600000  sha256 b4908cde41d23e6b...
+```
+
+host 侧校验（不需要设备）：
+
+- 文件头 `SHNGROOT`、version 1、window count 2、`image_bytes` 与 report 一致
+- **OS 窗口不是裸 APFS，而是自带 GPT 的整盘镜像**：`EFI PART` 在偏移 0x200，
+  entry array 在 LBA 2（512 字节扇区），一个 APFS 分区从 LBA 0x22 开始，
+  `NXSB` 在 `0x22 * 512 + 0x20 = 0x4420`
+- **SystemOS 是裸 APFS 容器**：窗口起点 +0x20 直接是 `NXSB`
+- 两个窗口的 sha256 与 `build-verified-root-probe.py` 里的已知值一致
+
+所以镜像本身是对的。`fastboot flash userdata` 会覆盖整个 userdata
+（Android 的 /data 全丢），需要确认后执行。

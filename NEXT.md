@@ -1196,3 +1196,40 @@ words[7] = entries | ((kPrdtOffset >> 2) << 16);          /* PRDT 条目数 + �
 
 本轮到此为止：核寄存器、链路、命令通路都已经确认，剩下的是"组装一条真实 SCSI 命令"这件
 工程量明确的事。
+
+#### 补齐：常量与 UCD 布局
+
+```
+kRspOffset  = 512          /* UCD 内 response UPIU 偏移 */
+kPrdtOffset = 1024         /* UCD 内 PRDT 起点，每条 16 字节 */
+kPrdMax     = 256 KiB      /* 单条 PRDT 上限 */
+words[6] = (512/4) | ((512/4) << 16)      /* 长度 | 偏移，单位 dword */
+words[7] = entries | ((1024/4) << 16)
+```
+
+UCD（命令描述符，放在自己的 DMA 页里，`ucd_phys` 就是它的物理地址）：
+
+```
+ucd[0]  = 0x01        /* COMMAND UPIU */
+ucd[1]  = 0x40        /* R: 数据入主机（读） */
+ucd[2]  = lun
+ucd[3]  = tag         /* 任意非 0 命令标签 */
+ucd[16..25] = READ(10) CDB:
+    0x28, 0, lba>>24, lba>>16, lba>>8, lba, 0, blocks>>8, blocks, 0
+```
+
+PRDT（`ucd + 1024`，每条 16 字节）：
+
+```
+[addr_lo, addr_hi, 0, bytes - 1]
+```
+
+提交与完成：
+
+```
+UTRLLDBR(0x58) = 1 << slot           /* 提交 */
+等 IS(0x20) bit0 (UTRCS)             /* 完成 */
+IS 写 1 确认；response UPIU 在 ucd + 512
+```
+
+到这一步，第一次"读块 0"需要的信息已经齐了：接管（§12.24）+ UTRD/UCD/PRDT（本节）。

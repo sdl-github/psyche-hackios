@@ -1747,3 +1747,41 @@ NATIVE_UFS stage: NOP OUT
 下一步：在 `hostNop()` 内部加 submit / doorbell / completion 三条日志，并把
 slot 0 的 UTRD 地址、UTRLBA、UTRLRSR、IS 打出来；先用板级 probe 的简单
 READ(10) 读一次 power mode 属性，确认设备是不是在 hibernate。
+
+### 12.41 传输层通了：NOP / power mode query 完成，卡在 TUR
+
+`hostBringUp` 从 `bsd_init` 现在能走到（日志实测）：
+
+```
+NATIVE_UFS stage: NOP OUT
+NATIVE_UFS nop: entry=0 bit=1 ucd=...
+NATIVE_UFS submit: issue=0 utrlba=c44d1000 is=0 db=1
+NATIVE_UFS submit: await=0 ocs=0 is=0 db=0
+NATIVE_UFS stage: power mode query
+NATIVE_UFS submit: issue=0 ... await=0 ocs=0
+NATIVE_UFS stage: LUN ready
+```
+
+这证明：
+
+- 请求队列接管成功（UTRLBA 指向 one-slot DMA，门铃 1→0）
+- NOP OUT 完成，OCS=0
+- POWER MODE 查询完成，设备是 0x11（active），所以没有走 `device wake`
+- SMMU base + CBNDX 3 的映射够用（没有再 data abort）
+
+卡点：`LUN ready` 的第一条 TUR（`hostScsi(0, tur, 6, ...)`）连
+`submit: issue=...` 日志都没有，说明卡在 `hostIssue`（门铃/槽位状态），
+不是 `hostAwait`。之后整机停在这个界面，不再输出。
+
+嫌疑：
+
+1. `hostIssue` 对下一条命令的槽位/门铃状态自旋（slot 0 的 doorbell 或
+   UTRLRSR 没清）
+2. TUR 的 COMMAND UPIU / 空 PRDT 与 NOP 路径的差异（NOP 是 well-known
+   command，TUR 是 SCSI CDB）
+3. `hostScsi` 在 `hostSubmit` 之前还有别的前置检查（`hostClearUcd` /
+   poisoned / fatal status）卡住
+
+下一步：在 `hostScsi`/`hostIssue` 入口加日志（槽位、doorbell、UTRLRSR、
+IS），确认是门铃没被取还是槽位自旋；再对照板级 probe 已成功的 READ(10)
+UTR D 布局。

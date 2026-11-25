@@ -83,6 +83,14 @@ ROOT_PROBE_MARK = 'psyche_ufs_root_probe'
 DMA_PROBE_MARK = 'psyche_ufs_dma_probe'
 QUEUE_PROBE_MARK = 'psyche_ufs_queue_probe'
 TAKEOVER_PROBE_MARK = 'psyche_ufs_takeover_probe'
+SIZES_OLD = '''  const uint32_t sizes[3] = { uint32_t (kDmaBytes), uint32_t (kDmaBytesEightSlots), uint32_t (kDmaBytesOneSlot) };
+  const unsigned counts[3] = { kRegionSlots, 8, 1 };
+'''
+SIZES_NEW = '''  // psyche: a 2 MiB physically contiguous allocation blocks at bsd_init; use the one-slot region first.
+  const uint32_t sizes[3] = { uint32_t (kDmaBytesOneSlot), uint32_t (kDmaBytesEightSlots), uint32_t (kDmaBytes) };
+  const unsigned counts[3] = { 1, 8, kRegionSlots };
+'''
+SIZES_MARK = 'psyche: one-slot DMA first'
 TAKEOVER_PROBE = '''
 
 static IOBufferMemoryDescriptor *g_psycheTakeoverDma;
@@ -272,6 +280,11 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if SIZES_MARK not in text:
+        if text.count(SIZES_OLD) != 1:
+            raise SystemExit('NativeUfs: DMA sizes block not found')
+        text = text.replace(SIZES_OLD, SIZES_NEW)
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

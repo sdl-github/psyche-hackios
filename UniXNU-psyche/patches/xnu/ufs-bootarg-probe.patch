@@ -20,10 +20,10 @@
 +		psyche_ufs_inspect_now();
 +	}
 +
-+	/* Board: take the request queue over with a 16 KiB list, no commands yet. */
++	/* Board: adopt the controller and read the flashed root layout. */
 +	{
-+		extern void psyche_ufs_takeover_probe(void);
-+		psyche_ufs_takeover_probe();
++		extern void psyche_ufs_root_probe(void);
++		psyche_ufs_root_probe();
 +	}
 +
  #define DEBUG_BSDINIT 0

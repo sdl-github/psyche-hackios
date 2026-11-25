@@ -69,8 +69,14 @@ SMMU_OLD = '''  smmuBypassStream (0x60, gHost.smmuMap, report, gHost.phys, gHost
   gHost.smmu = gHost.smmuMap->getVirtualAddress ();
 '''
 SMMU_NEW = '''  // psyche: streams 0xe0/0x4e0 are already in the bootloader's bypass context.
-  (void) report;
-  gHost.smmu = 0;
+  // Keep the SMMU base and the UFS context bank for the diagnostics below; do
+  // not rewrite the stream table.
+  report[0] = 3U << 16;  // stream 0xe0 -> CBNDX 3
+  gHost.smmu = mapPhys (0x15000000ULL, 0xd0000, gHost.smmuMap);
+  if (!gHost.smmu) {
+    *why = "SMMU map";
+    return false;
+  }
 '''
 SMMU_MARK = 'psyche: streams 0xe0/0x4e0'
 ROOT_PROBE_MARK = 'psyche_ufs_root_probe'

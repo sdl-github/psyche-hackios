@@ -1122,3 +1122,31 @@ PSYCHE-UFS pa ... rc=0                                 ← 0x158/0x159/0x15c/0x1
 
 另外记一笔**流程教训**：`ufs-register-probe.patch` 必须以"已应用 arch/os 系列"的树为基线生成，
 否则 `git apply` 在 `bsd_init.c` 上失败；我已用 `/tmp/opencode/base`（克隆 feed + 61 个补丁）复现。
+
+### 12.25 UIC 命令在跑，但属性值真的是 0
+
+把三个参数寄存器全打出来（同一控制器、队列已接管、`HCS=0x10F`）：
+
+```
+PSYCHE-UFS gear158 a1=158 a2=0 a3=0
+PSYCHE-UFS gear159 a1=159 a2=0 a3=0
+PSYCHE-UFS hs15c  a1=15c a2=0 a3=0
+PSYCHE-UFS pwr15d a1=15d a2=0 a3=0
+```
+
+加上前面几轮的对照，可以确定：
+
+- `0x156/0x157` 返回 `rc=5`（parameter error）→ **UIC 确实在执行命令**，不是"立刻完成"的假象
+- `0x158/0x159/0x15c/0x15d` 返回 `rc=0`，`ARG1/ARG2/ARG3` 里没有任何回写的值
+- `DME_PEER_GET(0x02)`、selector=1、`DME_LINKSTARTUP(0x16)`（返回 `rc=1`）都不改变结论
+
+结论：**在当前链路状态下这些属性就是 0**，不是读法/编码问题。剩下的可能：
+
+1. 主机侧 UniPro 没进"活动"功耗模式（`HCS.UPMS=1` 只说明请求过，不代表链路已激活）；
+   `DME_LINKSTARTUP` 返回 `rc=1` 也支持这一点——它没被接受
+2. 设备侧需要先完成 UFS 设备初始化（SCSI 唤醒 / START STOP UNIT），链路参数才有意义
+3. 该 SoC 需要驱动里 cold-init 的那套 PHY/时钟序列
+
+到这为止，寄存器层面的问题已经穷尽：**能证明的（控制器可读、队列可接管、UIC 可执行）都证明了；
+读不到的（链路参数）需要真正的设备初始化**。下一步只有移植 `NativeUfs` 的完整初始化，或补
+storage-ABI 工具链。

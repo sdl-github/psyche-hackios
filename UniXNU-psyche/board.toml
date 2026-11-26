@@ -53,7 +53,7 @@ volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition
 loader = "firmware"
 title = "UniXNU"
-kernel_args = ["native-ufs-probe=2", "native-ufs-diagnostics=1", "native-ufs-wait=0"]
+kernel_args = ["native-ufs-root=1", "native-ufs-allow-unverified=1", "native-ufs-diagnostics=1", "native-ufs-wait=0", "pmgr=2"]
 
 [package]
 unixnu = "../UniXNU"

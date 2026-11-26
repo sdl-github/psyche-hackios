@@ -113,6 +113,30 @@ TUR_NEW = '''  // psyche: skip the TUR readiness loop; the first findRootLayout 
   return true;
 '''
 TUR_MARK = 'psyche: skip the TUR readiness loop'
+ALLOW_OLD = '''  if (!verified_root_policy_count || verified_root_policy_count > 16) {
+    gRootDiagnostic.stage = "policy count invalid";
+    return false;
+  }
+'''
+ALLOW_NEW = '''  if (!verified_root_policy_count || verified_root_policy_count > 16) {
+    unsigned allow = 0;
+    if (PE_parse_boot_argn ("native-ufs-allow-unverified", &allow, sizeof (allow)) && allow) {
+      gAllowUnverified = true;
+      gRootDiagnostic.stage = "unverified bring-up";
+      return true;
+    }
+    gRootDiagnostic.stage = "policy count invalid";
+    return false;
+  }
+'''
+ALLOW_MARK = 'psyche: unverified bring-up allowed'
+VERIFY_OLD = '''      uint64_t t0 = timerTicks ();
+      int status;
+'''
+VERIFY_NEW = '''      if (gAllowUnverified) return kIOReturnSuccess;  // ''' + 'psyche: unverified bring-up allowed' + '''
+      uint64_t t0 = timerTicks ();
+      int status;
+'''
 TAKEOVER_PROBE = '''
 
 static IOBufferMemoryDescriptor *g_psycheTakeoverDma;
@@ -302,6 +326,16 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if ALLOW_MARK not in text:
+        if text.count(ALLOW_OLD) != 1:
+            raise SystemExit('NativeUfs: policy count block not found')
+        text = text.replace(ALLOW_OLD, ALLOW_NEW)
+        text = text.replace('bool NativeUfsBlock::configureVerification ()',
+                            'static bool gAllowUnverified = false;\n\nbool NativeUfsBlock::configureVerification ()')
+        changed = True
+    if text.count(VERIFY_OLD) == 1 and 'if (gAllowUnverified) return kIOReturnSuccess' not in text:
+        text = text.replace(VERIFY_OLD, VERIFY_NEW)
         changed = True
     if TUR_MARK not in text:
         if text.count(TUR_OLD) != 1:

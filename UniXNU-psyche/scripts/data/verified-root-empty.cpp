@@ -68,4 +68,9 @@ boot_progress_poll(void)
 {
 }
 
+void
+sheng_pmgr_run(void)
+{
+}
+
 }

@@ -130,6 +130,14 @@ ALLOW_NEW = '''  if (!verified_root_policy_count || verified_root_policy_count >
   }
 '''
 ALLOW_MARK = 'psyche: unverified bring-up allowed'
+VID_MARK = 'psyche: skip signed identities'
+VID_OLD = '''#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+      for (unsigned i = 0; i < gPending; ++i) {
+'''
+VID_NEW = '''#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
+      if (gAllowUnverified) return true;  // ''' + 'psyche: skip signed identities' + '''
+      for (unsigned i = 0; i < gPending; ++i) {
+'''
 VERIFY_OLD = '''      uint64_t t0 = timerTicks ();
       int status;
 '''
@@ -326,6 +334,11 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if VID_MARK not in text:
+        if text.count(VID_OLD) != 1:
+            raise SystemExit('NativeUfs: signed identity block not found')
+        text = text.replace(VID_OLD, VID_NEW)
         changed = True
     if ALLOW_MARK not in text:
         if text.count(ALLOW_OLD) != 1:

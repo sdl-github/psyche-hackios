@@ -1,6 +1,6 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -582,6 +582,23 @@
+@@ -582,6 +582,26 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
@@ -18,6 +18,9 @@
 +		if (psyche_ufs_probe) {
 +			psyche_ufs_inspect_now();
 +			psyche_ufs_root_probe();
++		} else {
++			extern void psyche_ufs_root_start(void);
++			psyche_ufs_root_start();
 +		}
 +	}
 +

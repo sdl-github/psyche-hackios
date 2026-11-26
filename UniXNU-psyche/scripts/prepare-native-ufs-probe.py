@@ -132,6 +132,32 @@ ALLOW_NEW = '''  if (!verified_root_policy_count || verified_root_policy_count >
 ALLOW_MARK = 'psyche: unverified bring-up allowed'
 VID_MARK = 'psyche: skip signed identities'
 WAIT_MARK = 'psyche: skip the signed UUID wait'
+ROOTDEF_MARK = 'psyche: defer startRoot to bsd_init'
+ROOTDEF_OLD = '''  if (rootMode && !probe) {
+    return startRoot (provider);
+  }
+'''
+ROOTDEF_NEW = '''  if (rootMode && !probe) {
+    // psyche: the kext start runs during platform-expert publication, where
+    // the first SCSI READ hangs. Remember the provider and run startRoot from
+    // bsd_init on the boot thread instead.
+    gRootSelf = this;
+    gRootProvider = provider;
+    if (gRootProvider) gRootProvider->retain ();
+    this->retain ();
+    return true;  // ''' + 'psyche: defer startRoot to bsd_init' + '''
+  }
+'''
+ROOTDEF_GLOBALS = '''static NativeUfs *gRootSelf;
+static IOService *gRootProvider;
+
+extern "C" void
+psyche_ufs_root_start (void)
+{
+  if (gRootSelf && gRootProvider) gRootSelf->startRoot (gRootProvider);
+}
+
+'''
 WAIT_OLD = '''    bool wait (unsigned index) {
       NativeUfsBlock *device = gPendingDevice[index];
 '''
@@ -342,6 +368,15 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if ROOTDEF_MARK not in text:
+        if text.count(ROOTDEF_OLD) != 1:
+            raise SystemExit('NativeUfs: root start block not found')
+        text = text.replace(ROOTDEF_OLD, ROOTDEF_NEW)
+        text = text.replace('  bool startRoot (IOService *provider);',
+                            'public:\n  bool startRoot (IOService *provider);')
+        text = text.replace('bool NativeUfs::start (IOService *provider)',
+                            ROOTDEF_GLOBALS + 'bool NativeUfs::start (IOService *provider)')
         changed = True
     if WAIT_MARK not in text:
         if text.count(WAIT_OLD) != 1:

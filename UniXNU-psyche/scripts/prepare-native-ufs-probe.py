@@ -110,6 +110,7 @@ TUR_NEW = '''  // psyche: skip the TUR readiness loop; the first findRootLayout 
   // the transport probe, so a TUR-specific failure cannot hide the SCSI path.
   gHost.ready = true;
   hostEnableInterrupt ();
+  IOSleep (100);  // let the link/device settle after the power-mode query
   return true;
 '''
 TUR_MARK = 'psyche: skip the TUR readiness loop'

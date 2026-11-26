@@ -1926,3 +1926,39 @@ NATIVE_UFS scsi await done status=0 ocs=0
 （例如 200k 次 IODelay 后强制 Timeout），并在这条 READ 超时时 `panic` 出
 `db/is/ocs/UTRLRSR`，这样屏上一定能看到第一根 READ 的真实状态。或者直接
 在 `RootLayout` 的读路径上复用板级 probe 的有界轮询（它已经成功读过 GPT）。
+
+### 12.46 Paced 永不 Sleep 也没用：卡点在 READ 之前的上下文差异
+
+把 `ufsWaitStep` 的 Paced 分支提到 spin 预算之前（`native-ufs-wait=0` 永不
+Sleep），配合 100k 轮询上限，第一条 root READ 仍然不返回：
+
+```
+NativeUfs: start probe=0 root=1
+... LUN ready
+(没有 root: layout ok，也没有 root layout failed)
+```
+
+这说明卡点不在 `hostWaitCompletion` 的超时策略：命令根本走不到可超时的等待，
+或者 `findRootLayout` 在第一条 READ 之前就停了。
+
+**关键差异**：
+
+- verbose 构建里能 `published` 的 `startRoot` 是在 **kext 的 `start()` 上下文**
+  （platform device 发布时）执行的
+- 现在把 `startRoot` 延迟到 **bsd_init 启动线程**（`psyche_ufs_root_start`），
+  `hostBringUp` 能到 LUN ready，但 `findRootLayout` 不再前进
+- 而 **`psyche_ufs_root_probe`（自由函数版本，probe 模式）** 在同一个 bsd_init
+  时机能读完整 GPT/SHNGROOT
+
+所以问题更像是 `startRoot` 里 `findRootLayout` 前后的**成员/上下文状态**，不是
+UFS 传输本身。
+
+下一步建议（新会话）：
+
+1. 把 `findRootLayout` 从 `psyche_ufs_root_probe` 里读出来，**把 layout 交给
+   发布路径**（`ufsBuildRootPlan` + `ufsPrepareRootWindows` + schedule），
+   绕开 `startRoot` 里重复的 `hostBringUp`/`findRootLayout`
+2. 或者对比 `startRoot` 与 `psyche_ufs_root_probe` 的唯一差异（`native_ufs_root_step`、
+   `gStoreGeometry`、`IOService::start` 之前的成员状态），逐行二分
+
+设备已恢复到 UEFI 菜单；userdata 仍是已刷入的 SHNGROOT 镜像。

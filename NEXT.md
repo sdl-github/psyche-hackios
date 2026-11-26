@@ -1902,3 +1902,27 @@ NATIVE_UFS scsi await done status=0 ocs=0
 2. 或者直接对照 Linux `ufshcd` 的单槽/多槽完成顺序，检查 `hostClearUcd`
    是否在控制器完全释放 UCD 之前就清零了它
 3. 只有在找到真实依赖后，才去掉日志，否则 quiet 构建会再次复位
+
+### 12.45 未校验发布能跑，但 quiet 的第一条 root READ 卡在等待超时
+
+- **verbose 构建（kernel a404b425）**：`published SystemOS` + `published OS`，
+  APFS 开始读容器；唯一问题是每命令 4–5 行 IOLog 把速度拖到 ~0.7 s。
+- 去掉热路径日志后，root 模式的 `startRoot`（改到 `bsd_init` 启动线程）在
+  `hostBringUp` 的 `LUN ready` 之后卡住，`root: layout ok` 不出现 → 卡在
+  `findRootLayout` 的第一条 READ。
+- 试过 `IOSleep(100)` / `IOSleep(1000)` / 每命令 `IOSleep(1)`，加入
+  `native-ufs-wait=0`、`native-ufs-spin-us=100000000`，并把
+  `pollUfsTransfer` 上限降到 100,000，**都没有让 `hostAwait` 返回**，最终
+  看门狗复位。
+
+结论：问题不在命令本身（verbose 下 READ 都是 `ocs=0`），而在
+`hostWaitCompletion` / `expired()` 的**超时/睡眠路径**：
+
+- `expired()` 是 `mach_absolute_time() >= deadline`，在这颗内核上可能不可靠
+- `ufsWaitStep` 在 spin 预算后仍会切到 `Sleep`，等待完成中断；中断不来就无限睡
+- 轮询上限在 Sleep 模式下推进极慢，超过看门狗
+
+下一步：把 `hostWaitCompletion` 的 Sleep 分支旁路掉，只保留**纯轮询计数上限**
+（例如 200k 次 IODelay 后强制 Timeout），并在这条 READ 超时时 `panic` 出
+`db/is/ocs/UTRLRSR`，这样屏上一定能看到第一根 READ 的真实状态。或者直接
+在 `RootLayout` 的读路径上复用板级 probe 的有界轮询（它已经成功读过 GPT）。

@@ -1865,3 +1865,40 @@ SCSI 路径还做了两处改动（在 build 副本的 `RootCommands.h` / `Trans
 无论哪条，发布本身还要解决 kext 线程不被调度的问题（`startRoot` 的
 `kernel_thread_start` 在这颗内核上没跑起来），可能要把发布也搬到
 `bsd_init` 启动线程上。
+
+### 12.44 发布通了，但 quiet 构建引入时序问题
+
+**verbose 构建（kernel a404b425 / vendor_boot 44d76e03）已经成功发布**：
+
+```
+NativeUfs: published SystemOS
+NativeUfs: published OS
+apfs_module_start:3232: load: com.apple.filesystems.apfs
+NATIVE_UFS scsi issue: ... len=4096/20480 ...
+NATIVE_UFS scsi await done status=0 ocs=0
+```
+
+两个窗口都发布，APFS 已经在读 OS/SystemOS 的容器。唯一的问题是每条 READ 被
+4–5 行 `IOLog` 拖到 ~0.7 秒（面板写字符），挂 6 GB 的 OS 容器会慢到不可用。
+
+**去掉热路径日志后（quiet）启动卡在 `LUN ready` 或复位**，尝试过：
+
+1. LUN ready 后 `IOSleep(100)` → 仍卡
+2. `IOSleep(1000)` + 每 64 条进度日志 → 复位
+3. 每条 SCSI 命令后 `IOSleep(1)` → 仍复位
+
+结论：verbose 的日志延迟掩盖了一个**单槽命令路径的时序/顺序依赖**，不是单纯
+“控制台慢”。真正的修复需要弄清这条依赖（可能是 UCD/response 复用前的
+`UTRRDY`/门铃确认、SMMU TLB、或 cache maintenance 的完成顺序），而不是
+靠日志拖时间。
+
+**恢复**：原厂 `vendor_boot_b` + UEFI `boot_b`，再启动，菜单恢复。
+
+下一步建议：
+
+1. 在 verbose 构建的基础上，把 `IOLog` 换成 **`IODelay` 级的最小间隔**，
+   逐条命令二分出真正需要的延迟/顺序（例如在 `hostClearUcd` 前等
+   `UTRLRSR`/`UTRRDY` 稳定，或在 `hostAwait` 后 `dsb` + 固定 `IODelay`）
+2. 或者直接对照 Linux `ufshcd` 的单槽/多槽完成顺序，检查 `hostClearUcd`
+   是否在控制器完全释放 UCD 之前就清零了它
+3. 只有在找到真实依赖后，才去掉日志，否则 quiet 构建会再次复位

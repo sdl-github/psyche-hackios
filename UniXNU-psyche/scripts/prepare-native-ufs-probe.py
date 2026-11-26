@@ -90,7 +90,29 @@ SIZES_NEW = '''  // psyche: a 2 MiB physically contiguous allocation blocks at b
   const uint32_t sizes[3] = { uint32_t (kDmaBytesOneSlot), uint32_t (kDmaBytesEightSlots), uint32_t (kDmaBytes) };
   const unsigned counts[3] = { 1, 8, kRegionSlots };
 '''
-SIZES_MARK = 'psyche: one-slot DMA first'
+SIZES_MARK = 'psyche: a 2 MiB physically contiguous'
+TUR_OLD = '''  for (unsigned attempt = 0; attempt < 20; attempt++) {
+    uint8_t tur[6] = { 0, 0, 0, 0, 0, 0 };
+    uint32_t scsi = 0;
+    if (hostScsi (0, tur, 6, false, 0, 200000, &scsi) == kIOReturnSuccess) {
+      gHost.ready = true;
+      hostEnableInterrupt ();
+      return true;
+    }
+    if (gHost.poisoned) break;
+    IOSleep (10);
+  }
+  gHost.ready = false;
+  *why = "LUN 0 not ready";
+  return false;
+'''
+TUR_NEW = '''  // psyche: skip the TUR readiness loop; the first findRootLayout READ(10) is
+  // the transport probe, so a TUR-specific failure cannot hide the SCSI path.
+  gHost.ready = true;
+  hostEnableInterrupt ();
+  return true;
+'''
+TUR_MARK = 'psyche: skip the TUR readiness loop'
 TAKEOVER_PROBE = '''
 
 static IOBufferMemoryDescriptor *g_psycheTakeoverDma;
@@ -280,6 +302,11 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if TUR_MARK not in text:
+        if text.count(TUR_OLD) != 1:
+            raise SystemExit('NativeUfs: TUR loop not found')
+        text = text.replace(TUR_OLD, TUR_NEW)
         changed = True
     if SIZES_MARK not in text:
         if text.count(SIZES_OLD) != 1:

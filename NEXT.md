@@ -1815,3 +1815,53 @@ UTR D 布局。
 注意：本轮对 `RootCommands.h` / `TransferPoll.h` 的 tag、轮询上限和日志是
 在 build 副本里改的，`prepare-native-ufs-probe.py` 还没有覆盖这些文件；
 下次从干净 feed 重建时需要把它们补进准备脚本或设备补丁。
+
+### 12.43 驱动的 SCSI READ(10) 打通：TUR 是唯一卡点
+
+把 `hostBringUp` 的 `LUN ready` TUR 循环**跳过**（直接 `gHost.ready = true;
+hostEnableInterrupt(); return true`），让 `findRootLayout` 的第一条 READ(10)
+当探针，结果全部完成：
+
+```
+NATIVE_UFS stage: LUN ready
+NATIVE_UFS scsi issue: lun=0 cdb=28 len=4096 dir=2
+NATIVE_UFS issue: entry=0 bit=1 is=0 db=1
+NATIVE_UFS scsi await enter
+NATIVE_UFS scsi await done status=0 ocs=0
+... len=8192 ... ocs=0
+... len=4096 ... ocs=0
+NATIVE_UFS root: userdata=2ea400..1d387fa manifest=0 windows=2
+NATIVE_UFS window 0 OS off=100000 size=16a408600
+NATIVE_UFS window 1 SystemOS off=16a600000 size=c4e00000
+```
+
+也就是说：
+
+- 驱动的传输链路（adopt → 队列接管 → SMMU → NOP → power query →
+  READ(10)）**全部在设备上跑通**
+- SHNGROOT 的 userdata 边界和两个窗口与 host/板级 probe 完全一致
+- 之前所有“TUR 不完成”的复位，只是 TUR 这一条命令；READ 路径是好的
+
+SCSI 路径还做了两处改动（在 build 副本的 `RootCommands.h` / `TransferPoll.h`，
+准备脚本尚未覆盖）：task tag 用 `slot.entry + 1`（和板级 probe 一致）、
+`pollUfsTransfer` 加 2M 轮询上限。TUR 跳过已经加进
+`prepare-native-ufs-probe.py`（`psyche: skip the TUR readiness loop`）。
+
+**现在只剩发布**：内核仍停在 `waiting on IOMedia`。窗口没有发布，因为：
+
+1. `startRoot` 只在 kext 的 `start()` 里以 `rootMode` 调用，而 payload 构建器
+   拦住了 `native-ufs-root=1`（要求 `pmgr=2` + `_sheng_pmgr_run`）
+2. 即使调用，`configureVerification` 用 `verified_root_policy_count = 0`
+   会直接返回 false，窗口不会 configure/publish
+
+下一步二选一：
+
+1. **签名 policy**：用本地 owner RSA-3072 给 OS/SystemOS 的 manifest 签名，
+   走真正的 VerifiedRoot 路径
+2. **bring-up 的未校验路径**：像 marble 的 fork 一样加
+   `native-ufs-allow-unverified=1`（`configureVerification` 在 count 0 时放行），
+   先让窗口发布、把 iPadOS 根卷挂起来，之后再补签名
+
+无论哪条，发布本身还要解决 kext 线程不被调度的问题（`startRoot` 的
+`kernel_thread_start` 在这颗内核上没跑起来），可能要把发布也搬到
+`bsd_init` 启动线程上。

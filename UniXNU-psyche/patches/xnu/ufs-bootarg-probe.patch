@@ -1,29 +1,24 @@
 --- a/bsd/kern/bsd_init.c
 +++ b/bsd/kern/bsd_init.c
-@@ -582,6 +582,28 @@
+@@ -582,6 +582,23 @@
  	platform_stall_panic_or_spin(PLATFORM_STALL_XNU_LOCATION_BSD_INIT);
  #endif
  
-+	/* Board: report the UFS probe boot arg before IOKit matching. */
++	/* Board: the UFS register/root probes run only in probe mode. With
++	 * native-ufs-root=1 the kext startRoot owns the single-slot controller;
++	 * a second findRootLayout here would race it. */
 +	{
 +		unsigned int psyche_ufs_probe = 0;
++		extern void psyche_ufs_inspect_now(void);
++		extern void psyche_ufs_root_probe(void);
 +
 +		PE_parse_boot_argn("native-ufs-probe", &psyche_ufs_probe,
 +		    sizeof(psyche_ufs_probe));
 +		printf("PSYCHE-BOOTARGS ufs-probe=%u\n", psyche_ufs_probe);
-+	}
-+
-+	/* Board: run the UFS register probe on the boot thread (the kext thread
-+	 * does not get scheduled this early on this kernel). */
-+	{
-+		extern void psyche_ufs_inspect_now(void);
-+		psyche_ufs_inspect_now();
-+	}
-+
-+	/* Board: adopt the controller and read the flashed root layout. */
-+	{
-+		extern void psyche_ufs_root_probe(void);
-+		psyche_ufs_root_probe();
++		if (psyche_ufs_probe) {
++			psyche_ufs_inspect_now();
++			psyche_ufs_root_probe();
++		}
 +	}
 +
  #define DEBUG_BSDINIT 0

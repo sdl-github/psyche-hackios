@@ -131,6 +131,14 @@ ALLOW_NEW = '''  if (!verified_root_policy_count || verified_root_policy_count >
 '''
 ALLOW_MARK = 'psyche: unverified bring-up allowed'
 VID_MARK = 'psyche: skip signed identities'
+WAIT_MARK = 'psyche: skip the signed UUID wait'
+WAIT_OLD = '''    bool wait (unsigned index) {
+      NativeUfsBlock *device = gPendingDevice[index];
+'''
+WAIT_NEW = '''    bool wait (unsigned index) {
+      if (gAllowUnverified) return true;  // ''' + 'psyche: skip the signed UUID wait' + '''
+      NativeUfsBlock *device = gPendingDevice[index];
+'''
 VID_OLD = '''#if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
       for (unsigned i = 0; i < gPending; ++i) {
 '''
@@ -334,6 +342,11 @@ def main():
         changed = True
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
+        changed = True
+    if WAIT_MARK not in text:
+        if text.count(WAIT_OLD) != 1:
+            raise SystemExit('NativeUfs: publication wait block not found')
+        text = text.replace(WAIT_OLD, WAIT_NEW)
         changed = True
     if VID_MARK not in text:
         if text.count(VID_OLD) != 1:

@@ -1785,3 +1785,33 @@ NATIVE_UFS stage: LUN ready
 下一步：在 `hostScsi`/`hostIssue` 入口加日志（槽位、doorbell、UTRLRSR、
 IS），确认是门铃没被取还是槽位自旋；再对照板级 probe 已成功的 READ(10)
 UTR D 布局。
+
+### 12.42 TUR 仍未完成：tag / 轮询上限 / 等待模式都试过
+
+在 §12.41 的 NOP + power query 成功之后，TUR（`hostScsi(0, tur, 6, ...)`）
+仍然不完成，且每次都在日志出现前复位进 fastboot。三个尝试：
+
+1. **SCSI task tag 改成 1**（板级 probe 的 READ(10) 用 tag 1；驱动原来用
+   `slot.entry` = 0）——仍复位。
+2. **`pollUfsTransfer` 加 2,000,000 轮询上限**——仍复位。
+3. **payload 加 `native-ufs-wait=0`（Paced，不 sleep）**——仍 fastboot。
+
+结论：不是 tag、不是等待策略。更像是 TUR 的 UTRD/门铃根本没被控制器取
+（或设备对这条 SCSI 命令不回），随后看门狗复位；面板日志在复位时丢失，
+无法再靠肉眼日志继续二分。
+
+已恢复设备：原厂 `vendor_boot_b` + UEFI `boot_b`，菜单可用。userdata 仍是
+已刷入的 SHNGROOT 镜像。
+
+下一步（按收益排序）：
+
+1. **持久化日志**：把 §13 的方案做出来（内核把最后的 `IOLog` 写进 UFS 预留区），
+   否则每次复位都丢日志，TUR 这条线没法调
+2. 或**先用板级 probe 的 READ 路径**验证 root 窗口（它已经能读 LBA），
+   把驱动 `hostScsi` 的 UTRD/UCD 与板级 probe 成功布局逐字段对比
+3. 检查 `hostScsi` 的 COMMAND UPIU（EDL=0、CDB、tag）和 `hostIssue` 的
+   UTRD 是否与 NOP/query 路径只在 UPIU 类型上不同
+
+注意：本轮对 `RootCommands.h` / `TransferPoll.h` 的 tag、轮询上限和日志是
+在 build 副本里改的，`prepare-native-ufs-probe.py` 还没有覆盖这些文件；
+下次从干净 feed 重建时需要把它们补进准备脚本或设备补丁。

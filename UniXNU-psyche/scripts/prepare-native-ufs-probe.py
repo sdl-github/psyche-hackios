@@ -133,6 +133,14 @@ ALLOW_MARK = 'psyche: unverified bring-up allowed'
 VID_MARK = 'psyche: skip signed identities'
 WAIT_MARK = 'psyche: skip the signed UUID wait'
 ROOTDEF_MARK = 'psyche: defer startRoot to bsd_init'
+LAYOUT_ENTER_OLD = '''  native_ufs_root_step = 2;
+  RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+'''
+LAYOUT_ENTER_NEW = '''  native_ufs_root_step = 2;
+  IOLog ("NATIVE_UFS root: layout read enter\\n");
+  RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
+'''
+LAYOUT_ENTER_MARK = 'NATIVE_UFS root: layout read enter'
 ROOTDEF_OLD = '''  if (rootMode && !probe) {
     return startRoot (provider);
   }
@@ -151,10 +159,22 @@ ROOTDEF_NEW = '''  if (rootMode && !probe) {
 ROOTDEF_GLOBALS = '''static NativeUfs *gRootSelf;
 static IOService *gRootProvider;
 
+extern "C" void psyche_ufs_root_probe (void);
+
 extern "C" void
 psyche_ufs_root_start (void)
 {
-  if (gRootSelf && gRootProvider) gRootSelf->startRoot (gRootProvider);
+  if (!gRootSelf || !gRootProvider) {
+    IOLog ("NATIVE_UFS root start: no deferred instance\\n");
+    return;
+  }
+  // psyche diagnostic: read the layout through the same free-function path the
+  // probe uses first. If this succeeds, the stall is inside startRoot; if it
+  // fails the same way, the first READ is the problem, not the caller.
+  IOLog ("NATIVE_UFS root start enter\\n");
+  psyche_ufs_root_probe ();
+  IOLog ("NATIVE_UFS root start: probe returned\\n");
+  gRootSelf->startRoot (gRootProvider);
 }
 
 '''
@@ -407,6 +427,11 @@ def main():
         if text.count(SIZES_OLD) != 1:
             raise SystemExit('NativeUfs: DMA sizes block not found')
         text = text.replace(SIZES_OLD, SIZES_NEW)
+        changed = True
+    if LAYOUT_ENTER_MARK not in text:
+        if text.count(LAYOUT_ENTER_OLD) != 1:
+            raise SystemExit('NativeUfs: layout read anchor not found')
+        text = text.replace(LAYOUT_ENTER_OLD, LAYOUT_ENTER_NEW)
         changed = True
     if GCC_MARK not in text:
         if text.count(GCC_OLD) != 1:

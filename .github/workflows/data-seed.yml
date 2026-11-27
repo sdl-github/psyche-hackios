@@ -1,0 +1,123 @@
+# Build a first-install APFS Data seed for psyche on a GitHub macOS runner.
+#
+# The seed is a few hundred KiB of packed APFS (the OS volume's /private/var
+# skeleton), so it is small enough to upload as an artifact and to serve from
+# NativeRamBlock in the payload. The kernel needs the printed volume UUID as
+# data-uuid=<UUID>; the matching payload build is:
+#
+#   ./unixnu build payload ... --data-ramdisk psyche-data.dbr
+#
+# The runner downloads the public IPSW and mounts its OS dmg read-only. The
+# artifact is derived from Apple software: keep this repository private or
+# set a short retention, and do not publish the artifact.
+name: Data seed
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipsw_url:
+        description: IPSW URL (default is the 21H461 restore image)
+        required: true
+        default: https://updates.cdn-apple.com/2025SpringFCS/fullrestores/122-77166/DCA6CFE8-90E9-4B92-880D-3DE171798E40/iPad_Pro_HFR_17.7.11_21H461_Restore.ipsw
+      os_dmg:
+        description: OS member inside the IPSW
+        required: true
+        default: 044-76040-038.dmg
+      size_mib:
+        description: APFS container size (32..256; 128 works without persistent store)
+        required: true
+        default: "128"
+      build:
+        description: Build version written into the migration preferences
+        required: true
+        default: 21H461
+      skip_setup:
+        description: Mark Setup Assistant as done
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  seed:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report disk and tools
+        run: |
+          df -h "$RUNNER_TEMP"
+          sw_vers
+          hdiutil info | head -n 5 || true
+
+      - name: Fetch the IPSW
+        env:
+          IPSW_URL: ${{ inputs.ipsw_url }}
+        run: |
+          curl -fL --retry 3 --retry-delay 5 "$IPSW_URL" -o "$RUNNER_TEMP/ipsw.zip"
+          ls -lh "$RUNNER_TEMP/ipsw.zip"
+
+      - name: Extract the OS dmg
+        env:
+          OS_DMG: ${{ inputs.os_dmg }}
+        run: |
+          unzip -o "$RUNNER_TEMP/ipsw.zip" "$OS_DMG" -d "$RUNNER_TEMP"
+          rm -f "$RUNNER_TEMP/ipsw.zip"
+          ls -lh "$RUNNER_TEMP/$OS_DMG"
+
+      - name: Mount the OS volume
+        id: mount
+        env:
+          OS_DMG: ${{ inputs.os_dmg }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/os"
+          hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/os" "$RUNNER_TEMP/$OS_DMG"
+          ls "$RUNNER_TEMP/os" | head -n 20
+          test -f "$RUNNER_TEMP/os/sbin/launchd"
+          test -d "$RUNNER_TEMP/os/private/var"
+
+      - name: Build the seed
+        env:
+          SIZE_MIB: ${{ inputs.size_mib }}
+          BUILD: ${{ inputs.build }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          args=(--mib "$SIZE_MIB" --build "$BUILD")
+          if [ "$SKIP_SETUP" = true ]; then args+=(--skip-setup); fi
+          python3 UniXNU-psyche/scripts/make-small-data-seed.py "$RUNNER_TEMP/os" "$RUNNER_TEMP/psyche-data.dbr" "${args[@]}"
+
+      - name: Unmount the OS volume
+        if: always()
+        run: hdiutil detach "$RUNNER_TEMP/os" || true
+
+      - name: Upload the seed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psyche-data-${{ inputs.size_mib }}mib
+          path: |
+            ${{ runner.temp }}/psyche-data.dbr
+            ${{ runner.temp }}/psyche-data.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Summary
+        run: |
+          report="$RUNNER_TEMP/psyche-data.json"
+          {
+            echo "## psyche Data seed"
+            echo
+            for key in mib bytes encoded_bytes volume_uuid encoded_sha256 build skip_setup; do
+              echo "- \`$key\`: \`$(jq -r ".$key" "$report")\`"
+            done
+            echo
+            echo "Pass \`data-uuid=$(jq -r .volume_uuid "$report")\` to the kernel and build the payload with \`--data-ramdisk psyche-data.dbr\`."
+          } >> "$GITHUB_STEP_SUMMARY"

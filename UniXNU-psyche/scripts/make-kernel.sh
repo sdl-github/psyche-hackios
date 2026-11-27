@@ -21,6 +21,22 @@ device=$(CDPATH= cd -- "$here/.." && pwd)
 root=$(CDPATH= cd -- "$device/.." && pwd)
 cd "$root/UniXNU"
 
+# SystemOS union for the unverified root: load_init_program mounts the
+# SystemOS cryptex over / so launchd finds /usr/lib and the dyld cache. The
+# mode checks require the owner root/trust path to be enabled; the driver's
+# native_verified_block_* hooks keep it limited to the two UUIDs named in
+# board.toml. Override any of these by exporting them first.
+: "${XNU_OWNER_ROOT_AUDIT:=1}"
+: "${XNU_OWNER_ROOT_TRUST:=1}"
+: "${XNU_SOURCE_STORAGE:=1}"
+: "${XNU_OWNER_CACHE_MOUNT:=1}"
+: "${XNU_OWNER_CACHE_STARTUP:=1}"
+: "${XNU_OWNER_UNION_SYSTEMOS:=1}"
+: "${XNU_OWNER_CACHE_VOLUME_UUID:=8846FE78-2910-4297-AF97-D59BB6F8FC16}"
+export XNU_OWNER_ROOT_AUDIT XNU_OWNER_ROOT_TRUST XNU_SOURCE_STORAGE \
+    XNU_OWNER_CACHE_MOUNT XNU_OWNER_CACHE_STARTUP XNU_OWNER_UNION_SYSTEMOS \
+    XNU_OWNER_CACHE_VOLUME_UUID
+
 if [ -n "${IPSW:-}" ]; then
     XNU_DT_PANIC_REGION=1 ./unixnu build kernel -D "$device" -j "${JOBS:-12}" --ipsw "$IPSW" "$@"
 elif [ -n "${KERNELCACHE:-}" ]; then

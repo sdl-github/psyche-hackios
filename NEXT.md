@@ -1962,3 +1962,174 @@ UFS 传输本身。
    `gStoreGeometry`、`IOService::start` 之前的成员状态），逐行二分
 
 设备已恢复到 UEFI 菜单；userdata 仍是已刷入的 SHNGROOT 镜像。
+
+### 12.47 根设备挂起来了：真正的卡点是 Pause 里的 IODelay
+
+§12.46 把卡点归到 `startRoot` 与 `psyche_ufs_root_probe` 的上下文差异，这一点被这一轮的日志推翻。设备现在能完整走到：
+
+```
+NATIVE_UFS root start enter
+NATIVE_UFS root probe enter
+NATIVE_UFS stage: controller map
+NATIVE_UFS stage: DMA allocation
+NATIVE_UFS stage: SMMU and request list
+NATIVE_UFS stage: NOP OUT
+NATIVE_UFS submit: await=0 ocs=0
+NATIVE_UFS stage: power mode query
+NATIVE_UFS submit: await=0 ocs=0
+NATIVE_UFS stage: LUN ready
+NATIVE_UFS layout: irq=0 preempt=1
+NATIVE_UFS root: layout ok
+NATIVE_UFS root: IOService start
+NATIVE_UFS root: prepare phase=0
+```
+
+随后 APFS 挂载 `disk0` / `disk1s1`，并打印：
+
+```
+Got boot device = IOService:/NativeUFS/BlockIOStorageDriver/Native OS Media/.../AppleAPFSContainer/DawnUpdate21H461...
+BSD root: disk2s1, major 1, minor 4
+```
+
+**根因**：不是 READ 本身，也不是 `startRoot` 的成员上下文，而是完成等待的 `Pause` 分支。
+
+1. `ufsWaitStep()` 的第一条判断是
+   `if (!interruptMode || !canBlock) return UfsWaitStep::Pause;`
+2. 这颗板子的 `armcpu_spi_attach` 没有成功（日志 `layout: irq=0`），所以
+   `hostInterruptMode()` 永远是 false，`native-ufs-wait=0/1` 都不影响，**每轮都走 Pause**。
+3. Pause 原来调用 `IODelay(2)`。XNU 的 `_clock_delay_until_deadline()` 在
+   `ml_delay_should_spin()` 为 false（`cpu_idle_latency == 0`，正是 bsd_init 阶段）
+   且抢占开启时执行 `assert_wait_deadline + thread_block()`，每次 pause 都是一个
+   定时器周期；100k 轮的上限根本推进不到，看起来就是“永远停在 LUN ready”。
+   这也解释了为什么 verbose 构建能过：门铃后的面板 `IOLog` 让第一次 poll 就看到完成，
+   根本不会进入 Pause。
+
+**修复**：`Pause` 改成无阻塞的 `__builtin_arm_wfe()`（`NativeUfs.cpp`
+的 `hostWaitCompletion`）。同一次启动里 READ 立刻完成，`layout ok` 正常出现。
+
+另外记一个构建坑（这次浪费了一次刷机）：
+
+- **内核必须通过 `UniXNU-psyche/scripts/make-kernel.sh` 构建**（它导出
+  `XNU_DT_PANIC_REGION=1`）。直接用 `./unixnu build kernel` 会退回 BCM2837 的
+  `PLATFORM_PANIC_LOG_PADDR 0x3c0fc000`，内核在三色条之后、控制台初始化之前挂住，
+  屏幕上没有任何文字。
+
+**下一道门：密封根检查**。根挂载后 bsd_init 执行 `FSIOC_KERNEL_ROOTAUTH`，这个
+未校验镜像没有 sealed-root 签名，于是 `panic("rootvp not authenticated after mounting")`
+（屏幕上 panic 行之后那一大段 APFS/PWRD 日志其实是 panic 屏转储的 msgbuf 尾部）。
+
+- 新增 `UniXNU-psyche/scripts/prepare-xnu-root-auth.py`（改自 piano 的同名脚本）：
+  把该 panic 改成一行 `printf`，保留 `autherr` 可见，其余检查不动。
+- 目前是**手工对 `…/tree/.cache/xnu-work/bsd/kern/bsd_init.c` 应用**的；还没有进
+  `patches/xnu/series`，所以从干净树重建需要再跑一次这个脚本（或把它接进内核步骤）。
+
+**下一步**：
+
+1. 确认 root-auth 改成日志后 bsd_init 继续往下走，读下一处停点。
+2. 该镜像没有 Data seed，且 `XNU_OWNER_CACHE_MOUNT` / `XNU_OWNER_UNION_SYSTEMOS`
+   都是关闭的，按 marble 的记录，launchd 大概率会停在 `/private/var` 或 dyld cache
+   缺失上；接下来要在 **IPSW 生成 Data seed** 与 **marble 式 cache-mount 构建**之间选一条。
+3. 把 `RootCommands.h` / `TransferPoll.h` / `CompletionWait.h` 的构建副本改动
+   收进 `prepare-native-ufs-probe.py`，否则干净 feed 重建会丢。
+4. `irq=0` 仍待解决（`armcpu_spi_attach` 失败）；目前全靠轮询，功能不受影响，
+   但 CPU 占用和延迟都高。
+
+### 12.48 launchd 起来了：SystemOS union 生效，停在缺失的 Data 卷
+
+这一轮把 launchd 真正拉起来了。关键日志：
+
+```
+apfs_systemcryptex, requested by: init (pid 1); parent: kernel_task (pid 0)
+handle_mount: disk3s1 vol-uuid: 8846FE78-2910-4297-AF97-D59BB6F8FC16 (unencrypted)
+... mount-complete volume DawnUpdate21H461.../systemCryptex
+NATIVE_UFS root-auth: dev=1000000 uuid=8846FE78-... ok=1
+NATIVE_UFS root-auth: dev=1000000 uuid=04769D26-... ok=1
+load_init_program: attempting to load /usr/appleinternal/sbin/launchd.development
+load_init_program: attempting to load /sbin/launchd
+```
+
+也就是说：
+
+- **SystemOS cryptex 被 union 挂到 `/`**，`/usr/lib/libSystem.B.dylib` 和 dyld cache 都能解析了
+- root auth 通过（未校验路径按两个已知 UUID 放行）
+- launchd 被 exec，用户态开始跑（`scsi progress` 一路涨到 28k，约 180 万条 SCSI 命令）
+
+**为了让这条路径能链接/运行，改了这些：**
+
+1. `NativeUfs.cpp` 里补了 kernel 的 owner-root 符号
+   `native_verified_block_root_authorized` / `native_verified_block_volume_device`：
+   `native-ufs-allow-unverified=1` 时只按 `native-ufs-root-volume-uuid` /
+   `native-ufs-cache-volume-uuid` 两个启动参数放行；签名路径保持 fail-closed。
+2. `board.toml` 的 `kernel_args` 增加这两个 UUID（OS `04769D26…`、SystemOS `8846FE78…`）。
+3. 内核必须用下面这组开关构建（`make-kernel.sh` 传环境变量）：
+
+```
+XNU_OWNER_ROOT_AUDIT=1 XNU_OWNER_ROOT_TRUST=1 XNU_SOURCE_STORAGE=1 \
+XNU_OWNER_CACHE_MOUNT=1 XNU_OWNER_CACHE_STARTUP=1 XNU_OWNER_UNION_SYSTEMOS=1 \
+XNU_OWNER_CACHE_VOLUME_UUID=8846FE78-2910-4297-AF97-D59BB6F8FC16
+```
+
+`8846FE78…` 是从 `044-76034-038.dmg`（Cryptex1,SystemOS 的裸 APFS）里解析出的
+APFS volume UUID，和 21H461 profile 一致。
+
+**当前停点：没有 Data 卷**。launchd 第一次 fork 出的 `mount`（pid 3）以
+`exit status 66` 退出，随后 coredump 写 `/private/var/cores/mount.core` 失败（error 2）；
+更早还有 `DT_get_fstab_entries: failed to get filesystem entry at: /filesystem/fstab`。
+
+根因有两层，缺一不可：
+
+1. **APFS 容器里没有 Data 卷**。这个 OS 窗口（`userdata-root.img` 的 OS 区）解析出来
+   只有一个卷 `DawnUpdate21H461...OS`（UUID 04769D26），没有 Data。iOS 的 Data 卷是
+   安装时创建的，不随 OS dmg 交付。
+2. **ADT 里没有 `/filesystem/fstab`**，所以即使有 Data 卷，launchd 也没有挂载条目。
+
+**Data seed 的工具链边界**：本仓库的 `scripts/make-data-seed.py` 需要一个已挂载的
+IPSW OS 卷，并用 `hdiutil` 建 APFS 镜像 —— 只能在 macOS 上跑。当前这台 Linux
+没有 `hdiutil`，也没有可用的 APFS 写入工具（`mkfs.apfs`/`apfs-fuse` 都没有），
+所以 Data 卷暂时做不出来。
+
+**下一步（按代价排序）：**
+
+1. 在 macOS 上用 `make-data-seed.py` 生成第一份 Data seed，作为第三个窗口
+   （SHNGROOT v1 最多 4 个窗口）刷进 userdata，再补 `/filesystem/fstab`
+   （或走 `XNU_OWNER_DATA_MOUNT`）。
+2. 或先只做 fstab 的 ADT 生成（把 Data 卷的设备/挂载点写进 `/filesystem/fstab`），
+   等有 Data 镜像时直接可用。
+3. 性能问题记一笔：`irq=0`（`armcpu_spi_attach` 失败）导致全轮询，launchd 启动阶段
+   约 180 万条 SCSI 命令、耗时数分钟；等 RootPaths 稳定后再修中断/批量读。
+
+### 12.49 Data seed 改走 GitHub macOS runner
+
+本地是 Linux，`make-data-seed.py` 需要 macOS 的 `hdiutil`。仓库里加了两个东西，用
+GitHub 的 macOS runner 生成第一份 seed：
+
+- `.github/workflows/data-seed.yml`（在 `UniXNU-psyche/` 下）：
+  - 下载IPS​W → 解出 `044-76040-038.dmg` → `hdiutil attach` 只读挂载 OS 卷
+  - 跑 `scripts/make-small-data-seed.py`，产物是 `psyche-data.dbr` + 同名 `.json`
+  - 上传 artifact（约几百 KiB），并在 job summary 里打印 **Data 卷的 APFS UUID**
+- `scripts/make-small-data-seed.py`：
+  - 上游 `make-data-seed.py` 强制 `--gib >= 3`；这里改成 `--mib 32..256`，默认 128
+  - 128 MiB 的依据是 dizi 的记录：RAM 里超过 512 MiB 会在 setconf 被整页哈希拖到复位，
+    128 MiB 可用；`/private/var` 骨架本身只有几百 KiB
+  - 生成的是 loader 的 `DBRDISK1` 打包格式，和 payload 的 `--data-ramdisk` 一致
+  - 输出 `.json` 里带 `volume_uuid`，后续用它做 `data-uuid=<UUID>`
+
+**用法**（仓库推到 GitHub 后）：
+
+1. Actions → `Data seed` → Run workflow
+2. 默认输入即可（21H461 IPSW、`044-76040-038.dmg`、128 MiB、`skip_setup=true`）
+3. 下载 artifact `psyche-data-128mib`，把 `psyche-data.dbr` 放到本机
+4. 用 artifact 里的 `volume_uuid` 走 Data 挂载路径
+
+**注意**：seed 由 Apple 固件内容派生，workflow 里已注明仓库保持 private 或把
+artifact retention 设短，不要公开上传。
+
+**接下来要做的内核/板级改动**（等 seed 到手再做，参照 dizi 的
+`dizi-data-volume.patch`）：
+
+1. 内核打开 `XNU_OWNER_DATA_MOUNT=1` + `XNU_OWNER_BOOT_MANIFEST=1` +
+   `XNU_NATIVE_RAM_BLOCK=1`，链接 `component:RamBlock`（NativeRamBlock bindings）
+2. `/chosen` 加 48 字节的 `boot-manifest-hash` 占位（marble/dizi 都遇到过：
+   没有它 `mount(8)` 仍以 66 退出）
+3. payload 用 `--data-ramdisk psyche-data.dbr`，内核参数加 `data-uuid=<UUID>`
+4. 再往后才是 AppleKeyStore stand-in（keybagd / init_data_protection / usermanagerd）

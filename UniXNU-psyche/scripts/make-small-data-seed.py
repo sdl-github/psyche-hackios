@@ -96,7 +96,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='psyche-data-', dir=args.output.parent) as td:
         work = Path(td)
-        raw = work / 'seed.dmg'
+        raw = work / 'seed.cdr'
         subprocess.run(['hdiutil', 'create', '-size', f'{args.mib}m', '-layout', 'NONE',
                         '-fs', 'APFS', '-volname', 'Data', '-type', 'UDTO', raw], check=True)
         mount = work / 'mount'

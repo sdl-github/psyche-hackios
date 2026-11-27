@@ -2172,3 +2172,37 @@ seed、不是 UUID、也不是 bsd_init 时序。已把设备恢复到 launchd-o
 3. 或者改用 **UFS 第三个 Data 窗口**：把 seed 解成裸 APFS 镜像，作为 SHNGROOT
    的第三个窗口发布，`/private/var` 从 UFS 块设备挂载，完全绕开 RamBlock 与
    `XNU_OWNER_BOOT_MANIFEST`
+
+### 12.51 恢复 launchd-only；连续分配卡点需要重新二分
+
+恢复镜像（kernel `8ee92a4f…`）已确认能重新跑到 launchd：
+
+```
+NATIVE_UFS scsi progress=...
+mount[3] exited -- no signal, exit status 66
+DT_get_fstab_entries: failed to get filesystem entry at: /filesystem/fstab
+coredump ... /private/var/cores/mount.core: error 2
+```
+
+**重要更正**：§12.50 里“`kmem_alloc_contig` 不返回”有一部分是我们自己的
+`psychePreallocDma()`（直接调 `kmem_alloc_contig`）和诊断探针造成的。把预分配
+整个删掉、回到 `hostBringUp` 原来的 `IOBufferMemoryDescriptor` 分配循环后，
+同一版内核分配正常、launchd 恢复。所以：
+
+- 已确认：**prealloc/直接 kmem 探针本身会卡**，不要再走那条路
+- 未确认：Data 那组编译开关（`XNU_OWNER_DATA_MOUNT`/`BOOT_MANIFEST`/
+  `NATIVE_RAM_BLOCK`）或 RamBlock 对象链接是否也会让原始分配循环卡住
+  （E6/E7 同时带了开关 + RamBlock + 手工 personality，不能归因）
+
+**下一轮唯一的实验**（干净二分）：
+
+1. 原始分配循环不变
+2. 只开 `XNU_OWNER_DATA_MOUNT=1` + `XNU_OWNER_BOOT_MANIFEST=1`，
+   `XNU_NATIVE_RAM_BLOCK=0`；在 `verified-root-empty.cpp` 里加一个
+   `native_ram_block_volume_seed` stub（返回 0），不编入 RamBlock 对象、不加 personality
+3. payload 不带 seed
+4. 预期：如果能跑到 `offline scratch Data mount failed: 2`，说明开关本身没问题，
+   卡点是 RamBlock 对象/启动方式；如果又卡在 `attempt=0`，说明是开关
+
+之后二选一：按 dizi 的 source-storage 内建 RamBlock，或把 seed 解成 UFS 第三个
+Data 窗口，绕开 RamBlock/BOOT_MANIFEST。

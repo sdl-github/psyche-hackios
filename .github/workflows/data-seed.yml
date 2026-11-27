@@ -121,3 +121,5 @@ jobs:
             echo
             echo "Pass \`data-uuid=$(jq -r .volume_uuid "$report")\` to the kernel and build the payload with \`--data-ramdisk psyche-data.dbr\`."
           } >> "$GITHUB_STEP_SUMMARY"
+
+# Actions indexing note: touching this file registers the workflow on push.

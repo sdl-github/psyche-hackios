@@ -106,7 +106,7 @@ def main():
         device = attached['system-entities'][0]['dev-entry']
         try:
             volume_uuid = plistlib.loads(subprocess.check_output(
-                ['diskutil', 'info', '-plist', device])).get('VolumeUUID', '')
+                ['diskutil', 'info', '-plist', str(mount)])).get('VolumeUUID', '')
             for current, dirs, files in os.walk(source, followlinks=False):
                 dirs[:] = [name for name in dirs if name != 'staged_system_apps']
                 dest = mount / Path(current).relative_to(source)

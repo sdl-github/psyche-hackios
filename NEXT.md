@@ -2133,3 +2133,42 @@ artifact retention 设短，不要公开上传。
    没有它 `mount(8)` 仍以 66 退出）
 3. payload 用 `--data-ramdisk psyche-data.dbr`，内核参数加 `data-uuid=<UUID>`
 4. 再往后才是 AppleKeyStore stand-in（keybagd / init_data_protection / usermanagerd）
+
+### 12.50 Data seed 已生成；Data 挂载路径被连续分配器卡住
+
+**seed 已拿到**：GitHub macOS workflow（`.github/workflows/data-seed.yml` +
+`UniXNU-psyche/scripts/make-small-data-seed.py`）在 `macos-26` 上跑通，产物：
+
+- `build/seed/psyche-data.dbr`：128 MiB 逻辑 APFS，packed 1,028,176 字节，
+  sha `422686cc…`，Data 卷 UUID **FBADFD4B-359A-44C7-8D82-6D26A4ED1083**
+- payload 用 `--data-ramdisk` 带入，ADT 的 `[payload.adt] packed_data_ramdisk = true`
+  让 loader 走 `PackedRAMDisk`；RamBlock 启动后 APFS 确实把它识别为 `disk0`
+  （`block count 32768` = 128 MiB）
+
+**但带 Data 路径的内核卡在连续分配**：
+
+1. `XNU_OWNER_DATA_MOUNT=1` + `XNU_OWNER_BOOT_MANIFEST=1` +
+   `XNU_NATIVE_RAM_BLOCK=1` + 链接 RamBlock；`[[components]]` 加 `RamBlock`，
+   `build-storage-bindings.py` 把 `NativeRamBlock.o` 放进 force-load 的
+   `libShengUfs.a`，再手工加 `NativeRamBlock` personality
+2. UFS 的 `IOBufferMemoryDescriptor::inTaskWithOptions(kIOMemoryPhysicallyContiguous)`
+   不再返回；直接调用 `kmem_alloc_contig` 也不返回
+3. 在 matching 线程、bsd_init boot 线程、以及 `start()` 最早时刻都试过，**都卡**；
+   `free=46290 / total=48078`、普通 `IOMalloc` 正常，所以不是内存不足
+4. 去掉 personality（RamBlock 不启动）仍然卡；把三个开关关掉、并从
+   `libShengUfs.a` 移除 RamBlock 后，回到已知能起 launchd 的状态
+
+也就是说：**卡点与 Data/RAM 这组编译开关或 RamBlock 对象链接相关**，不是
+seed、不是 UUID、也不是 bsd_init 时序。已把设备恢复到 launchd-only 镜像
+（kernel `b73f543b…`）。
+
+**下一步候选**：
+
+1. 只开 `XNU_OWNER_DATA_MOUNT`/`BOOT_MANIFEST`，用返回 0 的
+   `native_ram_block_volume_seed` stub 链接（不编入 RamBlock 对象），确认是
+   “开关”还是“RamBlock 代码 linkage”导致分配器卡住
+2. 按 dizi 的方式走真正的 source-storage 内建 RamBlock（`XNU_SOURCE_STORAGE=1`
+   时由 source storage archive 自己启动），而不是手工 personality + force-load
+3. 或者改用 **UFS 第三个 Data 窗口**：把 seed 解成裸 APFS 镜像，作为 SHNGROOT
+   的第三个窗口发布，`/private/var` 从 UFS 块设备挂载，完全绕开 RamBlock 与
+   `XNU_OWNER_BOOT_MANIFEST`

@@ -73,4 +73,12 @@ sheng_pmgr_run(void)
 {
 }
 
+/* NativeRamBlock weak-imports this from payload-addon-release.patch; without it
+ * the RAM seed simply keeps the loader's pages. */
+bool
+ml_static_mfree_prepare(unsigned long, unsigned long)
+{
+	return false;
+}
+
 }

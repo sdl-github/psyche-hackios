@@ -133,6 +133,7 @@ ALLOW_MARK = 'psyche: unverified bring-up allowed'
 VID_MARK = 'psyche: skip signed identities'
 WAIT_MARK = 'psyche: skip the signed UUID wait'
 ROOTDEF_MARK = 'psyche: defer startRoot to bsd_init'
+DIRECT_ROOT_MARK = 'psyche: run the root start in the'
 LAYOUT_ENTER_OLD = '''  native_ufs_root_step = 2;
   RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
 '''
@@ -389,7 +390,7 @@ def main():
     if TAKEOVER_PROBE_MARK not in text:
         text += TAKEOVER_PROBE
         changed = True
-    if ROOTDEF_MARK not in text:
+    if ROOTDEF_MARK not in text and DIRECT_ROOT_MARK not in text:
         if text.count(ROOTDEF_OLD) != 1:
             raise SystemExit('NativeUfs: root start block not found')
         text = text.replace(ROOTDEF_OLD, ROOTDEF_NEW)

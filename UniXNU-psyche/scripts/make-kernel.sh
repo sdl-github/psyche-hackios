@@ -33,9 +33,16 @@ cd "$root/UniXNU"
 : "${XNU_OWNER_CACHE_STARTUP:=1}"
 : "${XNU_OWNER_UNION_SYSTEMOS:=1}"
 : "${XNU_OWNER_CACHE_VOLUME_UUID:=8846FE78-2910-4297-AF97-D59BB6F8FC16}"
+# Writable /private/var from the packed Data seed the payload carries. The
+# UUID must be the APFS volume UUID printed by scripts/make-small-data-seed.py;
+# update this default when a new first-install seed is made.
+: "${XNU_OWNER_DATA_MOUNT:=0}"
+: "${XNU_OWNER_BOOT_MANIFEST:=0}"
+: "${XNU_OWNER_DATA_VOLUME_UUID:=FBADFD4B-359A-44C7-8D82-6D26A4ED1083}"
 export XNU_OWNER_ROOT_AUDIT XNU_OWNER_ROOT_TRUST XNU_SOURCE_STORAGE \
     XNU_OWNER_CACHE_MOUNT XNU_OWNER_CACHE_STARTUP XNU_OWNER_UNION_SYSTEMOS \
-    XNU_OWNER_CACHE_VOLUME_UUID
+    XNU_OWNER_CACHE_VOLUME_UUID XNU_OWNER_DATA_MOUNT XNU_OWNER_BOOT_MANIFEST \
+    XNU_OWNER_DATA_VOLUME_UUID
 
 if [ -n "${IPSW:-}" ]; then
     XNU_DT_PANIC_REGION=1 ./unixnu build kernel -D "$device" -j "${JOBS:-12}" --ipsw "$IPSW" "$@"

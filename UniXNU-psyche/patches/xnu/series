@@ -6,3 +6,5 @@ skip-cpu-interrupt-mapping.patch
 panel-kernel-log.patch
 ufs-personality-name-match.patch
 ufs-bootarg-probe.patch
+root-auth-unverified.patch
+psyche-data-mount.patch

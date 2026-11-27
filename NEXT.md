@@ -2267,3 +2267,64 @@ Data 代码的早期调用有关。
    （需要 scratch 用户地址，放在 kern_exec 的 patch 里最自然）
 3. Data 窗口用 `native-ufs-data-ram=1` 启用 RAM 覆盖层
 4. 这样不需要 `XNU_OWNER_DATA_MOUNT`/`NATIVE_RAM_BLOCK`，完全避开分配器问题
+
+### 12.54 直接 Data 挂载已落地；ADT 对照与 128 MiB RAM 分配失败（2026-11-27）
+
+**代码与构建已完成**：
+
+- 新增 `patches/xnu/psyche-data-mount.patch`：在 SystemOS union 之后、exec launchd 之前，
+  用 UFS 驱动已有的 `native_ram_block_volume_seed()` 按 `data-uuid` 查找 **NativeUfsBlock**
+  窗口，复用 owner-Data 的 APFS 参数挂载 `/private/var`，并校验设备号、文件系统类型和
+  可写状态。这里只借用它的 UUID→UFS IOMedia 查询，不启用 RamBlock，也不扩大 root 授权。
+- 新增 `patches/xnu/root-auth-unverified.patch` 并进入 series，原来手工应用的 root-auth
+  修改不会再因 XNU 重准备而丢失。
+- `board.toml` 移除 RamBlock component/archive，加入 `native-ufs-data-ram=1` 和
+  `data-uuid=FBADFD4B-359A-44C7-8D82-6D26A4ED1083`。
+- `make-kernel.sh` 显式保持 `XNU_OWNER_DATA_MOUNT=0`、`XNU_OWNER_BOOT_MANIFEST=0`、
+  `XNU_NATIVE_RAM_BLOCK=0`。新内核编译、链接、prelink 全部通过：
+  `278fb8ceaca9ee983fe624da65c24a8c3967f248e505966a946d953d6454d52b`。
+- porting record 检查恢复为 `psyche: 13 structured areas checked`。
+
+**三轮真机对照**（均只刷 `vendor_boot_b`，未改 `boot_b` 或 userdata）：
+
+| 实验 | kernel / ADT | 结果 |
+| --- | --- | --- |
+| 新直接挂载版，vendor `843b299d…` | `278fb8ce…` / 重新生成，`packed_data_ramdisk=false` | 停在 `NATIVE_UFS dma: attempt=0`，未到 Data 钩子 |
+| 旧内核对照，vendor `29f9136c…` | `597500ba…` / 重新生成，同样 false + Data args | 同一位置卡住；排除“只有新内核才触发” |
+| 旧内核旧 ADT，vendor `0cb79540…` | `597500ba…` / 原始 `af50ce05…`，只改 Data args | 越过 DMA，找到并 prepare 三个窗口，发布 SystemOS；最后 **128 MiB Data RAM copy allocation failed** |
+
+第三轮的内核和 ADT 已逐字节验证与恢复版一致，所以 **Data 启动参数本身不是早期 DMA
+卡死的充分条件**。前两轮共同变化是重新生成的 ADT（并且关掉了 PackedRAMDisk 占位），
+因此先把 `packed_data_ramdisk` 恢复为 `true`，保留已知可用的 loader 交接形状；payload
+仍然不传 `--data-ramdisk`。ADT 每次还有随机 seed，严格说还需下一轮确认该字段，
+不能宣称已经完全定位到唯一 bit。
+
+第三轮同时证明旧内核 + 旧 ADT + Data args 能走到窗口发布，但当前 RAM 覆盖层在发布
+SystemOS 后无法分配一整块 128 MiB：
+
+```text
+WINDOWS found=3 prepared=3 published=1 bytes=8000000
+NativeUfs: published SystemOS
+NATIVE_UFS data window: 134217728-byte RAM copy allocation failed
+```
+
+**当前未完成**：新的 `PSYCHE-DATA mount status=0` 尚未在真机出现，`/private/var`
+还没有验证为 rw APFS。下一轮按顺序：
+
+1. 用 `packed_data_ramdisk=true` 重新打包 `278fb8ce…`，验证新内核 + 新 ADT 能否越过早期 DMA。
+2. 把 Data RAM 覆盖层的一次性 128 MiB `IOMalloc` 改成分页/分段 backing（或证明一个安全的
+   更早分配点）；不要重新打开 `XNU_NATIVE_RAM_BLOCK` 或 owner-Data 旧路径。
+3. RAM overlay 成功后再验证 Data UUID 查询、`PSYCHE-DATA mount status=0`，以及 launchd
+   是否越过原来的 `mount[3] exit status 66`。
+4. 另记一个 host 侧债务：`scripts/add-data-window.py` 复制旧窗口 SHA 时用了
+   `row[80:112]`，manifest digest 实际在 `row[56:88]`。当前未校验路径不消费该字段，
+   不影响本轮启动，但下次重新生成 userdata 前必须修正并核验，不能拿现有 digest 做签名输入。
+
+**恢复与实验产物**：
+
+- 原始 launchd-only 恢复包：`build/recovery/597500ba/`，vendor SHA
+  `f3a43ba7e9c1a379b817499eaabdba7b32fb4908a5da9ed2814f6f2ce41c2051`。
+- 新直接挂载版：`build/experiments/278fb8ce/`。
+- 第三轮 vendor：`UniXNU/out/vendor_boot-5975-newargs-oldadt.img`。
+- 本次结束时设备停在 Data RAM allocation failure；回 fastboot 后恢复：
+  `fastboot flash vendor_boot_b build/recovery/597500ba/vendor_boot.img && fastboot reboot`。

@@ -11,7 +11,7 @@ description = "Xiaomi 12X (psyche), SM8250 / Adreno650v3"
 kit = "psyche"
 
 [components]
-include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES", "ShengUfs", "RamBlock"]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "SoftwareAES", "ShengUfs"]
 
 [kernel]
 defconfig = "psyche_defconfig"
@@ -19,7 +19,7 @@ config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
 # An explicit list replaces the arch profile's default, so every arch entry is
 # repeated here; the UFS driver is appended after the base archives.
-archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "build-mockfs-fixture.py", "build-libpthread-kernel.py", "prepare-native-ufs-probe.py", "component:ShengUfs", "component:RamBlock", "build-storage-bindings.py"]
+archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "build-software-aes-bindings.py", "build-mockfs-fixture.py", "build-libpthread-kernel.py", "prepare-native-ufs-probe.py", "component:ShengUfs", "build-storage-bindings.py"]
 
 [device_tree]
 source = "device:dts/psyche.dtsi"
@@ -53,7 +53,7 @@ volume = "PSYCHE"
 size_mib = 64   # payload rides in the 96 MiB vendor_boot partition
 loader = "firmware"
 title = "UniXNU"
-kernel_args = ["native-ufs-root=1", "native-ufs-allow-unverified=1", "native-ufs-diagnostics=1", "native-ufs-wait=1", "native-ufs-spin-us=100000000", "native-ufs-root-volume-uuid=04769D26-2CA0-4825-B443-E2E5F88300F2", "native-ufs-cache-volume-uuid=8846FE78-2910-4297-AF97-D59BB6F8FC16", "pmgr=2"]
+kernel_args = ["native-ufs-root=1", "native-ufs-allow-unverified=1", "native-ufs-diagnostics=1", "native-ufs-wait=1", "native-ufs-spin-us=100000000", "native-ufs-root-volume-uuid=04769D26-2CA0-4825-B443-E2E5F88300F2", "native-ufs-cache-volume-uuid=8846FE78-2910-4297-AF97-D59BB6F8FC16", "native-ufs-data-ram=1", "data-uuid=FBADFD4B-359A-44C7-8D82-6D26A4ED1083", "pmgr=2"]
 
 [package]
 unixnu = "../UniXNU"
@@ -69,8 +69,9 @@ chip_id = "0x8011"
 unique_chip_id = "required"
 # Root selection: the OS window's APFS volume UUID from the 21H461 profile.
 root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
-# The payload carries the packed 128 MiB APFS Data seed; its volume UUID is
-# compiled into the kernel (XNU_OWNER_DATA_VOLUME_UUID) and served by RamBlock.
+# Data itself is the third SHNGROOT/UFS window; no --data-ramdisk is passed.
+# Keep the PackedRAMDisk ADT placeholder from the known-good loader handoff:
+# removing it while regenerating the ADT regressed early UFS DMA allocation.
 packed_data_ramdisk = true
 data_volume_uuid = "FBADFD4B-359A-44C7-8D82-6D26A4ED1083"
 

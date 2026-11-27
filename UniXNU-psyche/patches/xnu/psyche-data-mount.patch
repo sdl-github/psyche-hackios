@@ -1,0 +1,112 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7179,6 +7179,99 @@
+ }
+ #endif
+ 
++extern int native_ram_block_volume_seed(const char *, dev_t *, char *, size_t,
++    uint64_t *, uint64_t *, uint8_t *);
++
++/* psyche: the third SHNGROOT window carries a 128 MiB APFS Data seed.
++ * The UFS driver serves its writes from a RAM overlay. Mount it directly
++ * before launchd instead of enabling the owner-Data/RamBlock path, whose
++ * XNU_NATIVE_RAM_BLOCK interaction blocks the early UFS DMA allocation. */
++static int
++psyche_data_prepare(proc_t p, user_addr_t scratch)
++{
++	unsigned int enabled = 0;
++	char uuid[64] = {};
++	dev_t device = NODEV;
++	char device_path[64] = {};
++	uint64_t base = 0, size = 0;
++	uint8_t ignored_digest[32];
++	vnode_t data_root = NULLVP;
++	int error = 0;
++
++	if (!PE_parse_boot_argn("native-ufs-data-ram", &enabled, sizeof(enabled)) || enabled != 1) {
++		return 0;
++	}
++	if (!PE_parse_boot_argn("data-uuid", uuid, sizeof(uuid))) {
++		printf("PSYCHE-DATA missing data-uuid\n");
++		return EINVAL;
++	}
++	uuid[sizeof(uuid) - 1] = '\0';
++	if (strlen(uuid) != 36) {
++		printf("PSYCHE-DATA invalid data-uuid\n");
++		return EINVAL;
++	}
++	printf("PSYCHE-DATA mount enter uuid=%s\n", uuid);
++	/* This UFS provider resolves only a NativeUfsBlock window. Its base and
++	 * digest outputs are unused here; Data is not a root authorization. */
++	if (!native_ram_block_volume_seed(uuid, &device, device_path,
++	    sizeof(device_path), &base, &size, ignored_digest)) {
++		error = ENOENT;
++		goto done;
++	}
++	if (!size || (size & 4095)) {
++		error = EINVAL;
++		goto done;
++	}
++	printf("PSYCHE-DATA device=%x path=%s bytes=%llu\n",
++	    (unsigned int)device, device_path, (unsigned long long)size);
++
++	uint8_t payload[0x150] = {0};
++	user64_addr_t spec = scratch + 0x160;
++	uint16_t mode = 1;
++	uint32_t anonymous_owner = 99;
++	memcpy(payload, &spec, sizeof(spec));
++	memcpy(payload + 16, &mode, sizeof(mode));
++	memcpy(payload + 0x144, &anonymous_owner, sizeof(anonymous_owner));
++	memcpy(payload + 0x148, &anonymous_owner, sizeof(anonymous_owner));
++	struct mount_args request = {.type = scratch + 0x100, .path = scratch + 0x120,
++	    .flags = 0, .data = scratch + 0x200};
++	int32_t result = 0;
++	if ((error = copyout("apfs", request.type, 5)) ||
++	    (error = copyout("/private/var", request.path, 13)) ||
++	    (error = copyout(device_path, spec, strlen(device_path) + 1)) ||
++	    (error = copyout(payload, request.data, sizeof(payload)))) {
++		goto done;
++	}
++	error = mount(p, &request, &result);
++	if (error) {
++		goto done;
++	}
++	error = vnode_lookup("/private/var", 0, &data_root, vfs_context_current());
++	if (error) {
++		goto done;
++	}
++	mount_t data_mount = vnode_mount(data_root);
++	vnode_t device_node = vfs_devvp(data_mount);
++	dev_t actual = device_node ? vnode_specrdev(device_node) : NODEV;
++	if (device_node) {
++		vnode_put(device_node);
++	}
++	int readonly = (vfs_flags(data_mount) & MNT_RDONLY) != 0;
++	printf("PSYCHE-DATA mounted device=%x flags=%x type=%s\n",
++	    (unsigned int)actual, vfs_flags(data_mount), vfs_statfs(data_mount)->f_fstypename);
++	if (actual != device || strcmp(vfs_statfs(data_mount)->f_fstypename, "apfs")) {
++		error = EAUTH;
++	} else if (readonly) {
++		error = EROFS;
++	}
++done:
++	if (data_root) {
++		vnode_put(data_root);
++	}
++	printf("PSYCHE-DATA mount status=%d\n", error);
++	return error;
++}
++
+ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ #if !defined(XNU_OWNER_BOOT_MANIFEST) || !XNU_OWNER_BOOT_MANIFEST
+ #error Scratch Data mounting requires the authenticated original OS startup path
+@@ -8191,6 +8284,8 @@
+ 	boot_progress_stage("SystemOS mount returned");
+ 	if (cache_error) panic("offline owner SystemOS mount failed: %d", cache_error);
+ #endif
++	int psyche_data_error = psyche_data_prepare(p, (user_addr_t)scratch_addr);
++	if (psyche_data_error) panic("psyche UFS Data mount failed: %d", psyche_data_error);
+ #if defined(XNU_OWNER_DATA_MOUNT) && XNU_OWNER_DATA_MOUNT
+ 	boot_progress_stage("Data mount enter");
+ 	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);

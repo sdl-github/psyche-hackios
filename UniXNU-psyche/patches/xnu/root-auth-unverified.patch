@@ -1,0 +1,17 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1110,7 +1110,12 @@
+ 			}
+ #endif
+ 			if (autherr && !owner_authorized) {
+-				panic("rootvp not authenticated after mounting");
++				/* psyche bring-up: the SHNGROOT window is read-only and
++				 * mounted, but this image has no sealed-root signature and
++				 * XNU_OWNER_ROOT_AUDIT/TRUST are off. Keep the failure
++				 * visible and continue, matching piano's unverified path. */
++				printf("rootvp not authenticated after mounting "
++				    "(ps: continuing, autherr=%d)\n", autherr);
+ 			}
+ #if defined(XNU_OWNER_ROOT_TRUST) && XNU_OWNER_ROOT_TRUST
+ 			{

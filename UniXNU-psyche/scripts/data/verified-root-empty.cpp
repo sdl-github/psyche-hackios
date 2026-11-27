@@ -80,4 +80,11 @@ ml_static_mfree_prepare(unsigned long, unsigned long)
 {
 	return false;
 }
+
+/* No GPU addon is carried by this payload; the owner path probes this first. */
+int
+native_ram_block_gpu_addon(const uint8_t **, uint64_t *)
+{
+	return 0;
+}
 }

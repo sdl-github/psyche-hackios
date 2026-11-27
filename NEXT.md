@@ -2238,3 +2238,32 @@ Data 窗口，绕开 RamBlock/BOOT_MANIFEST。
    mount 逻辑，设备查找改成按 UUID）
 
 另一条是查 RamBlock 的类注册/`sKextLock` 交互，但风险和工作量都更高。
+
+### 12.53 Data 已作为第三个 UFS 窗口刷入；owner-Data 路径仍卡分配
+
+**已完成**：
+
+- `scripts/add-data-window.py` 把 `psyche-data.dbr` 解成 128 MiB 裸 APFS，作为
+  SHNGROOT 第三个窗口追加到 userdata（1 MiB 对齐，manifest v1，3 窗口）：
+  `build/userdata-root-data.img`，9.52 GB，Data @ `0x22f400000`
+- 该镜像已用 128 MB 小块刷入设备（786 MB 块会卡在 7/12 并触发 OOM）
+- UFS 驱动增加 Data 窗口的 **RAM 覆盖层**（`native-ufs-data-ram=1` 才启用）：
+  预加载 128 MiB 到 RAM，读写都在 RAM 上，`/private/var` 才能 rw 挂载
+- 驱动增加 `native_ram_block_volume_seed`，按 APFS UUID `FBADFD4B…` 找 UFS Data 窗口
+
+**恢复镜像（kernel `597500ba…`）已确认可跑 launchd**，Data 窗口以只读块设备发布，
+但 `DATA_MOUNT`/`BOOT_MANIFEST`/`NATIVE_RAM_BLOCK` 关闭，所以不挂 `/private/var`。
+
+**仍未解决**：只要内核带 `XNU_NATIVE_RAM_BLOCK=1`（即使没有 RamBlock 对象、没有
+personality），bsd_init 的 UFS 连续分配又停在 `attempt=0`；`NATIVE_RAM_BLOCK=0`
+的 flags-only 构建则正常。这个交互还没定位，可能和 kern_exec 里 GPU-addon/owner
+Data 代码的早期调用有关。
+
+**下一步（推荐）**：绕开 owner-Data 路径，直接在 `load_init_program` 前用 board
+代码挂 `/private/var`：
+
+1. 用 `native_verified_block_volume_device("FBADFD4B…")` 拿到 Data 窗口设备
+2. 复用 `native_owner_data_prepare` 的 `mount("apfs","/private/var",…)` 写法
+   （需要 scratch 用户地址，放在 kern_exec 的 patch 里最自然）
+3. Data 窗口用 `native-ufs-data-ram=1` 启用 RAM 覆盖层
+4. 这样不需要 `XNU_OWNER_DATA_MOUNT`/`NATIVE_RAM_BLOCK`，完全避开分配器问题

@@ -219,8 +219,8 @@ if [ "$NATIVE_RAM_BLOCK" != 0 ] && [ "$NATIVE_RAM_BLOCK" != 1 ]; then
   exit 1
 fi
 # With source storage the RAM disk is part of the source storage archive, which also starts it.
-if [ "$NATIVE_RAM_BLOCK" = 1 ] && [ "${XNU_SOURCE_STORAGE:-0}" != 1 ]; then
-  if [ "${XNU_NATIVE_AES:-0}" != 1 ]; then
+if [ "$NATIVE_RAM_BLOCK" = 1 ] && { [ "${XNU_SOURCE_STORAGE:-0}" != 1 ] || [ "${XNU_RAM_BLOCK_STANDALONE:-0}" = 1 ]; }; then
+  if [ "${XNU_NATIVE_AES:-0}" != 1 ] && [ "${XNU_SOURCE_STORAGE:-0}" != 1 ]; then
     echo 'NativeRamBlock requires the qualified original storage/AES prelink closure' >&2
     exit 1
   fi
@@ -730,7 +730,7 @@ PY_GPU_BROKER
     KERNEL_EXTRA_ARCHIVES="$KERNEL_EXTRA_ARCHIVES -Wl,-force_load,$CONSOLE_ARCHIVE"
     KERNEL_ARCHIVE_DEPENDENCIES="$KERNEL_ARCHIVE_DEPENDENCIES $CONSOLE_ARCHIVE"
   fi
-  if [ "$NATIVE_RAM_BLOCK" = 1 ] && [ "${XNU_SOURCE_STORAGE:-0}" != 1 ]; then
+  if [ "$NATIVE_RAM_BLOCK" = 1 ] && { [ "${XNU_SOURCE_STORAGE:-0}" != 1 ] || [ "${XNU_RAM_BLOCK_STANDALONE:-0}" = 1 ]; }; then
     RAM_BLOCK_ARCHIVE=$ROOT/build/ram-block/libRamBlock.a
     test -f "$RAM_BLOCK_ARCHIVE"
     if [ "${XNU_NATIVE_VIRTIO_BLOCK:-0}" = 1 ]; then

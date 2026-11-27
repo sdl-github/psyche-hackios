@@ -2206,3 +2206,35 @@ coredump ... /private/var/cores/mount.core: error 2
 
 之后二选一：按 dizi 的 source-storage 内建 RamBlock，或把 seed 解成 UFS 第三个
 Data 窗口，绕开 RamBlock/BOOT_MANIFEST。
+
+### 12.52 RamBlock 的存在本身就会卡住 UFS 的连续分配
+
+干净二分结果：
+
+| 构建 | 结果 |
+| --- | --- |
+| `DATA_MOUNT=1` + `BOOT_MANIFEST=1`，`NATIVE_RAM_BLOCK=0`，不链接 RamBlock，无 seed | DMA 分配正常，root 挂载，最后按预期 panic `offline scratch data mount failed: 22` |
+| `NATIVE_RAM_BLOCK=1`，`libRamBlock.a` 单独链接（不再塞进 `libShengUfs.a`），带 seed | 卡在 `DMA allocation` 的 `attempt=0`（`dma=` 不返回） |
+| 同上，但 payload **不带 seed** | 仍然卡在 `attempt=0` |
+
+所以：
+
+- **开关本身没问题**，`DATA_MOUNT`/`BOOT_MANIFEST` 可以开
+- 触发点是 **RamBlock 这个类/链接本身**，与 seed、personality、是否合并到 UFS archive 都无关
+- 现象和 dizi 记录里的 `sKextLock` / board-class 注册死锁很像：RamBlock 作为
+  IOBlockStorageDevice 子类在早期注册/匹配时，和 bsd_init 里 UFS 的
+  `IOBufferMemoryDescriptor` 连续分配相互卡住
+
+**已恢复**：把 `CONFIG_XNU_NATIVE_RAM_BLOCK`、`DATA_MOUNT`、`BOOT_MANIFEST` 关掉后，
+重编得到与已知可用镜像 **完全相同** 的 kernel `8ee92a4f…`。
+
+**Data 的下一步（绕开 RamBlock）**：
+
+1. 把 `psyche-data.dbr` 解成 128 MiB 裸 APFS 镜像
+2. 作为 SHNGROOT 的第三个窗口（v1 支持 4 个）写进 `userdata-root.img`
+3. UFS 驱动发布第三个块设备；`/private/var` 从 UFS 块设备挂载
+4. 这样不需要 RamBlock、`NATIVE_RAM_BLOCK`，也不需要 `BOOT_MANIFEST` 的 RAM 路径；
+   只需一个 board 侧的 Data 窗口挂载（可复用 `native_owner_data_prepare` 的
+   mount 逻辑，设备查找改成按 UUID）
+
+另一条是查 RamBlock 的类注册/`sKextLock` 交互，但风险和工作量都更高。

@@ -15,7 +15,7 @@ index 0bf8c86..61c6846 100644
  }
  
 diff --git a/NativeUfs.cpp b/NativeUfs.cpp
-index a10a979..456155b 100644
+index a10a979..0a1bff9 100644
 --- a/NativeUfs.cpp
 +++ b/NativeUfs.cpp
 @@ -87,6 +87,7 @@ class NativeUfs : public IOService {
@@ -218,18 +218,20 @@ index a10a979..456155b 100644
  }
  }
  
-@@ -1895,6 +1908,10 @@ class NativeUfsBlock : public IOBlockStorageDevice {
+@@ -1895,6 +1908,12 @@ class NativeUfsBlock : public IOBlockStorageDevice {
    uint32_t bounceFree = 0;
    IOLock *windowLock = nullptr;   // guards bounceFree
    bool online = false;
-+  // The Data window is served from a writable RAM copy: the UFS window itself
-+  // is read-only, and /private/var must mount read-write.
-+  uint8_t *ramData = nullptr;
++  // The Data window is served from a sparse writable RAM overlay: only pages
++  // written by APFS consume memory, while untouched pages still read from UFS.
++  uint8_t **ramPages = nullptr;
++  uint32_t ramPageCount = 0;
++  IOLock *ramLock = nullptr;
 +  bool ramMode = false;
    uint8_t *takeBounce ()
    {
      IOLockLock (windowLock);
-@@ -1956,7 +1973,7 @@ public:
+@@ -1956,7 +1975,7 @@ public:
      *present = online; if (changed) *changed = false; return kIOReturnSuccess;
    }
    IOReturn reportRemovability (bool *value) override { *value = false; return kIOReturnSuccess; }
@@ -238,7 +240,7 @@ index a10a979..456155b 100644
    IOReturn doSynchronizeCache () override { return online ? kIOReturnSuccess : kIOReturnNotReady; }
    IOReturn doSynchronize (UInt64, UInt64, IOOptionBits) override { return doSynchronizeCache (); }
    IOReturn getWriteCacheState (bool *value) override { *value = false; return kIOReturnSuccess; }
-@@ -2014,6 +2031,9 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
+@@ -2014,8 +2033,31 @@ bool NativeUfsBlock::configure (const char *name, uint64_t absoluteOffset, uint6
      return false;
    }
    strlcpy (label, name, sizeof (label));
@@ -247,8 +249,30 @@ index a10a979..456155b 100644
 +      PE_parse_boot_argn ("native-ufs-data-ram", &dataRam, sizeof (dataRam)) && dataRam;
    absolute = absoluteOffset;
    bytes = size;
++  if (ramMode) {
++    ramPageCount = static_cast<uint32_t> ((bytes + 4095) >> 12);
++    ramPages = static_cast<uint8_t **> (IOMallocZero (
++        static_cast<vm_size_t> (ramPageCount) * sizeof (uint8_t *)));
++    ramLock = IOLockAlloc ();
++    if (!ramPages || !ramLock) {
++      IOLog ("NATIVE_UFS data window: sparse overlay allocation failed pages=%u\n", ramPageCount);
++      if (ramPages) {
++        IOFree (ramPages, static_cast<vm_size_t> (ramPageCount) * sizeof (uint8_t *));
++        ramPages = nullptr;
++      }
++      if (ramLock) {
++        IOLockFree (ramLock);
++        ramLock = nullptr;
++      }
++      ramPageCount = 0;
++      return false;
++    }
++    IOLog ("NATIVE_UFS data window: sparse RAM overlay pages=%u\n", ramPageCount);
++  }
    windowLock = IOLockAlloc ();
-@@ -2231,6 +2251,8 @@ bool NativeUfsBlock::configureCachedTable (const uint8_t *manifest, uint64_t has
+   if (!windowLock) return false;
+   for (unsigned k = 0; k < kBounces; ++k) {
+@@ -2231,6 +2273,8 @@ bool NativeUfsBlock::configureCachedTable (const uint8_t *manifest, uint64_t has
    return true;
  }
  
@@ -257,7 +281,7 @@ index a10a979..456155b 100644
  bool NativeUfsBlock::configureVerification ()
  {
    gRootDiagnostic.stage = "policy selection";
-@@ -2241,6 +2263,12 @@ bool NativeUfsBlock::configureVerification ()
+@@ -2241,6 +2285,12 @@ bool NativeUfsBlock::configureVerification ()
    const uint8_t *manifest = nullptr;
    uint64_t manifestBytes = 0;
    if (!verified_root_policy_count || verified_root_policy_count > 16) {
@@ -270,7 +294,7 @@ index a10a979..456155b 100644
      gRootDiagnostic.stage = "policy count invalid";
      return false;
    }
-@@ -2342,9 +2370,29 @@ bool NativeUfsBlock::cachedEnvelopeDigest (uint8_t out[48])
+@@ -2342,9 +2392,29 @@ bool NativeUfsBlock::cachedEnvelopeDigest (uint8_t out[48])
  
  bool NativeUfsBlock::authenticatesVolume (const char *uuid, uint8_t *manifestDigest)
  {
@@ -301,7 +325,7 @@ index a10a979..456155b 100644
    static const char hex[] = "0123456789ABCDEF";
    char expected[37];
    unsigned at = 0;
-@@ -2400,6 +2448,170 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
+@@ -2400,6 +2470,170 @@ extern "C" int native_ufs_block_authenticates (IOService *provider, const char *
    }
    return block->authenticatesVolume (uuid, digest) ? 1 : 0;
  }
@@ -472,63 +496,93 @@ index a10a979..456155b 100644
  #endif
  
  bool NativeUfsBlock::start (IOService *provider)
-@@ -2407,6 +2619,27 @@ bool NativeUfsBlock::start (IOService *provider)
+@@ -2407,6 +2641,9 @@ bool NativeUfsBlock::start (IOService *provider)
    if (!bounceFree || !windowLock || !IOBlockStorageDevice::start (provider)) {
      return false;
    }
-+  if (ramMode) {
-+    ramData = static_cast<uint8_t *> (IOMalloc (bytes));
-+    if (!ramData) {
-+      IOLog ("NATIVE_UFS data window: %llu-byte RAM copy allocation failed\n", (unsigned long long) bytes);
-+      return false;
-+    }
-+    for (uint64_t done = 0; done < bytes; ) {
-+      uint32_t blocks = uint32_t ((bytes - done) / 4096);
-+      if (blocks > 256) blocks = 256;
-+      IOReturn status = hostRead4k (0, (absolute + done) / 4096, blocks, ramData + done);
-+      if (status != kIOReturnSuccess) {
-+        IOLog ("NATIVE_UFS data window: preload failed at %llu status=%x\n",
-+               (unsigned long long) done, static_cast<unsigned> (status));
-+        IOFree (ramData, bytes);
-+        ramData = nullptr;
-+        return false;
-+      }
-+      done += uint64_t (blocks) * 4096;
-+    }
-+    IOLog ("NATIVE_UFS data window: %llu bytes cached in RAM\n", (unsigned long long) bytes);
++  if (ramMode && (!ramPages || !ramPageCount || !ramLock)) {
++    return false;
 +  }
    // These windows belong to internal UFS. Disk Arbitration otherwise defers
    // their mounts until login and can unmount the App cryptex during boot.
    OSDictionary *protocol = OSDictionary::withCapacity (2);
-@@ -2441,6 +2674,27 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2441,6 +2678,75 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
        count > bytes / 512 - block || buffer->getLength () < count * 512) {
      return kIOReturnBadArgument;
    }
 +  if (ramMode) {
-+    if (!online || !ramData) {
++    if (!online || !ramPages || !ramLock) {
 +      return kIOReturnNotReady;
 +    }
-+    uint64_t offset = block * 512;
-+    uint64_t length = count * 512;
++    const uint64_t offset = block * 512;
++    const uint64_t length = count * 512;
 +    if (offset + length > bytes) {
 +      return kIOReturnBadArgument;
 +    }
-+    IOReturn result = kIOReturnSuccess;
 +    const IODirection direction = buffer->getDirection ();
-+    if (direction == kIODirectionIn) {
-+      if (buffer->writeBytes (0, ramData + offset, length) != length) result = kIOReturnVMError;
-+    } else if (direction == kIODirectionOut || direction == kIODirectionInOut) {
-+      if (buffer->readBytes (0, ramData + offset, length) != length) result = kIOReturnVMError;
-+    } else {
-+      result = kIOReturnNotWritable;
++    if (direction != kIODirectionIn && direction != kIODirectionOut && direction != kIODirectionInOut) {
++      return kIOReturnNotWritable;
 +    }
++    uint8_t *bounce = takeBounce ();
++    if (!bounce) {
++      return kIOReturnNoResources;
++    }
++    IOReturn result = kIOReturnSuccess;
++    const uint32_t firstPage = static_cast<uint32_t> (offset >> 12);
++    const uint32_t lastPage = static_cast<uint32_t> ((offset + length - 1) >> 12);
++    IOLockLock (ramLock);
++    for (uint32_t index = firstPage; index <= lastPage; ++index) {
++      const uint64_t pageStart = static_cast<uint64_t> (index) << 12;
++      const uint64_t chunkStart = offset > pageStart ? offset : pageStart;
++      const uint64_t chunkEnd = offset + length < pageStart + 4096 ? offset + length : pageStart + 4096;
++      if (chunkEnd <= chunkStart) {
++        continue;
++      }
++      const size_t inPage = static_cast<size_t> (chunkStart - pageStart);
++      const size_t chunk = static_cast<size_t> (chunkEnd - chunkStart);
++      uint8_t *page = ramPages[index];
++      if (direction == kIODirectionIn) {
++        const uint8_t *source = page;
++        if (!source) {
++          result = hostRead4k (0, (absolute + pageStart) / 4096, 1, bounce);
++          if (result != kIOReturnSuccess) {
++            break;
++          }
++          source = bounce;
++        }
++        if (buffer->writeBytes (chunkStart - offset, source + inPage, chunk) != chunk) {
++          result = kIOReturnVMError;
++          break;
++        }
++      } else {
++        if (!page) {
++          page = static_cast<uint8_t *> (IOMalloc (4096));
++          if (!page) {
++            result = kIOReturnNoMemory;
++            break;
++          }
++          result = hostRead4k (0, (absolute + pageStart) / 4096, 1, page);
++          if (result != kIOReturnSuccess) {
++            IOFree (page, 4096);
++            break;
++          }
++          ramPages[index] = page;
++        }
++        if (buffer->readBytes (chunkStart - offset, page + inPage, chunk) != chunk) {
++          result = kIOReturnVMError;
++          break;
++        }
++      }
++    }
++    IOLockUnlock (ramLock);
++    giveBounce (bounce);
 +    completion->action (completion->target, completion->parameter, result, result == kIOReturnSuccess ? length : 0);
 +    return kIOReturnSuccess;
 +  }
    if (buffer->getDirection () != kIODirectionIn) {
      return kIOReturnNotWritable;
    }
-@@ -2463,6 +2717,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
+@@ -2463,6 +2769,7 @@ IOReturn NativeUfsBlock::doAsyncReadWrite (IOMemoryDescriptor *buffer, UInt64 bl
      }
      IOReturn verify (uint64_t index, const void *data, size_t length) {
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
@@ -536,18 +590,28 @@ index a10a979..456155b 100644
        uint64_t t0 = timerTicks ();
        int status;
        if (view->hashes) {
-@@ -2580,6 +2835,10 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
+@@ -2580,6 +2887,20 @@ extern "C" void native_ufs_stats_text (char *out, size_t size)
  
  void NativeUfsBlock::free ()
  {
-+  if (ramData) {
-+    IOFree (ramData, bytes);
-+    ramData = nullptr;
++  if (ramPages) {
++    for (uint32_t index = 0; index < ramPageCount; ++index) {
++      if (ramPages[index]) {
++        IOFree (ramPages[index], 4096);
++      }
++    }
++    IOFree (ramPages, static_cast<vm_size_t> (ramPageCount) * sizeof (uint8_t *));
++    ramPages = nullptr;
++    ramPageCount = 0;
++  }
++  if (ramLock) {
++    IOLockFree (ramLock);
++    ramLock = nullptr;
 +  }
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
    if (table.where) {
      VrootKernelOps ops;
-@@ -2700,6 +2959,7 @@ static void publishThread (void *, wait_result_t)
+@@ -2700,6 +3021,7 @@ static void publishThread (void *, wait_result_t)
        return true;
      }
      bool wait (unsigned index) {
@@ -555,7 +619,7 @@ index a10a979..456155b 100644
        NativeUfsBlock *device = gPendingDevice[index];
        const char *uuid = gPendingUuid[index];
        gRootDiagnostic.stage = "media publication";
-@@ -2817,12 +3077,36 @@ static void mediaReportThread (void *, wait_result_t)
+@@ -2817,12 +3139,36 @@ static void mediaReportThread (void *, wait_result_t)
    panic ("%s", gMediaReport);
  }
  
@@ -592,7 +656,7 @@ index a10a979..456155b 100644
    // Default: match for observability only, never touch the controller. Hardware work runs once,
    // from the root-device personality; the ufshc nub match stays observation-only.
    if ((!probe && !rootMode) || !OSDynamicCast (IOPlatformExpertDevice, provider)) {
-@@ -2832,7 +3116,21 @@ bool NativeUfs::start (IOService *provider)
+@@ -2832,7 +3178,21 @@ bool NativeUfs::start (IOService *provider)
    PE_parse_boot_argn ("native-ufs-diagnostics", &diagnostic, sizeof (diagnostic));
    gRootDiagnosticEnabled = diagnostic == 1;
    if (probe == 2) {
@@ -615,7 +679,7 @@ index a10a979..456155b 100644
    }
    if (probe == 8) {
      inspectContextBanks ();
-@@ -2931,7 +3229,17 @@ bool NativeUfs::start (IOService *provider)
+@@ -2931,7 +3291,17 @@ bool NativeUfs::start (IOService *provider)
      return true;
    }
    if (rootMode && !probe) {
@@ -634,7 +698,7 @@ index a10a979..456155b 100644
    }
    return false;
  }
-@@ -2947,6 +3255,7 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2947,6 +3317,7 @@ bool NativeUfs::startRoot (IOService *provider)
      return false;
    }
    native_ufs_root_step = 2;
@@ -642,7 +706,7 @@ index a10a979..456155b 100644
    RootLayout *layout = static_cast<RootLayout *> (IOMalloc (sizeof (RootLayout)));
    if (!layout || !findRootLayout (layout, &why)) {
      rootDiagnosticFailure (layout ? why : "root layout allocation failed");
-@@ -2954,6 +3263,7 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2954,6 +3325,7 @@ bool NativeUfs::startRoot (IOService *provider)
      if (layout) IOFree (layout, sizeof (RootLayout));
      return false;
    }
@@ -650,7 +714,7 @@ index a10a979..456155b 100644
    native_ufs_root_step = 3;
    if (layout->manifestStatus != 0) {
      rootDiagnosticFailure ("root manifest rejected");
-@@ -2974,6 +3284,7 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -2974,6 +3346,7 @@ bool NativeUfs::startRoot (IOService *provider)
      IOFree (layout, sizeof (RootLayout));
      return false;
    }
@@ -658,7 +722,7 @@ index a10a979..456155b 100644
    if (!IOService::start (provider)) {
      rootDiagnosticFailure ("root IOService start failed");
      IOFree (layout, sizeof (RootLayout));
-@@ -3008,6 +3319,7 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -3008,6 +3381,7 @@ bool NativeUfs::startRoot (IOService *provider)
        gRootDiagnostic.stage = "signed window identities";
        gRootDiagnostic.publicationPhase = static_cast<unsigned> (UfsRootPhase::Identity);
  #if defined(NATIVE_VERIFIED_BLOCK) && NATIVE_VERIFIED_BLOCK
@@ -666,7 +730,7 @@ index a10a979..456155b 100644
        for (unsigned i = 0; i < gPending; ++i) {
          gRootDiagnostic.publicationWindow = i;
          if (!gPendingDevice[i]->signedVolumeUuid (gPendingUuid[i])) return false;
-@@ -3034,6 +3346,7 @@ bool NativeUfs::startRoot (IOService *provider)
+@@ -3034,6 +3408,7 @@ bool NativeUfs::startRoot (IOService *provider)
      void discard (unsigned index) { discardPendingWindow (index); }
    } operations = { this, layout };
    UfsRootPublicationResult result = ufsPrepareRootWindows (operations, layout->windows);
@@ -674,7 +738,7 @@ index a10a979..456155b 100644
    IOFree (layout, sizeof (RootLayout));
    if (result.phase != UfsRootPhase::Complete) {
      gPending = 0;
-@@ -3056,3 +3369,123 @@ void NativeUfs::stop (IOService *provider)
+@@ -3056,3 +3431,123 @@ void NativeUfs::stop (IOService *provider)
    fMap.reset ();
    IOService::stop (provider);
  }
@@ -799,7 +863,7 @@ index a10a979..456155b 100644
 +         (unsigned long long) phys, hcs, rsr, read32 (hc, 0x50));
 +}
 diff --git a/RootCommands.h b/RootCommands.h
-index d6e1221..bd0ebc4 100644
+index d6e1221..4cf5f44 100644
 --- a/RootCommands.h
 +++ b/RootCommands.h
 @@ -196,7 +196,14 @@ static IOReturn hostSubmit (const UfsSlot &slot, uint32_t direction, uint32_t da
@@ -848,7 +912,7 @@ index d6e1221..bd0ebc4 100644
    *scsiStatus = 0xffff;
    uint32_t ocs = 0xf;
 +  static unsigned gScsiProgress = 0;
-+  if ((++gScsiProgress & 63) == 0) {
++  if ((++gScsiProgress & 4095) == 0) {
 +    IOLog ("NATIVE_UFS scsi progress=%u\n", gScsiProgress);
 +  }
    IOReturn status = hostAwait (slot, dataBytes, deadline, &ocs, buffer, direction);

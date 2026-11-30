@@ -1,0 +1,159 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -144,6 +144,8 @@
+ #include <sys/socketvar.h>              /* for socketinit() */
+ #include <sys/protosw.h>                /* for domaininit() */
+ #include <kern/sched_prim.h>            /* for thread_wakeup() */
++#include <kern/kalloc.h>
++#include <sys/msgbuf.h>
+ #include <net/if_ether.h>               /* for ether_family_init() */
+ #include <net/if_gif.h>                 /* for gif_init() */
+ #include <miscfs/devfs/devfsdefs.h>     /* for devfs_kernel_mount() */
+@@ -564,6 +566,135 @@
+ }
+ #endif
+ 
++/* psyche: persist the kernel log tail across a reset in a 16 MiB window in
++ * unused userdata tail space. The UFS log driver already owns a persistent
++ * write window; this is the reader/writer half that survives a watchdog reset. */
++#define PSYCHE_BOOTLOG_MAGIC 0x50535942U   /* "PSYB" */
++#define PSYCHE_BOOTLOG_VERSION 1
++#define PSYCHE_BOOTLOG_TEXT_OFFSET 32
++#define PSYCHE_BOOTLOG_SLOT_BLOCKS 16
++#define PSYCHE_BOOTLOG_SLOT_BYTES (PSYCHE_BOOTLOG_SLOT_BLOCKS * 4096)
++#define PSYCHE_BOOTLOG_REGION_BLOCKS 4096  /* 16 MiB */
++
++struct psyche_bootlog_header {
++	uint32_t magic;
++	uint32_t version;
++	uint64_t seq;
++	uint32_t bytes;
++	uint32_t flags;
++	uint32_t pad0;
++	uint32_t pad1;
++};
++
++extern int native_ufs_store_open(uint64_t blocks, uint64_t *first_lba, const char **why);
++extern int native_ufs_store_read(uint64_t rel, uint32_t blocks, void *dst);
++extern int native_ufs_store_write(uint64_t rel, uint32_t blocks, const void *src);
++extern int native_ufs_store_sync(void);
++
++static void
++psyche_bootlog_thread(void *arg, wait_result_t wait_result)
++{
++	(void)wait_result;
++	uint64_t seq = (uint64_t)(uintptr_t)arg;
++	uint8_t *buffer = (uint8_t *)kalloc_data(PSYCHE_BOOTLOG_SLOT_BYTES, Z_WAITOK);
++	if (!buffer) {
++		return;
++	}
++	for (;;) {
++		IOSleep(5000);
++		struct msgbuf *m = msgbufp;
++		if (!m || m->msg_magic != MSG_MAGIC || !m->msg_bufc || m->msg_size <= 0) {
++			continue;
++		}
++		uint32_t size = (uint32_t)m->msg_size;
++		uint32_t write = (uint32_t)__atomic_load_n(&m->msg_bufx, __ATOMIC_RELAXED);
++		if (write >= size) {
++			write %= size;
++		}
++		const uint32_t capacity = PSYCHE_BOOTLOG_SLOT_BYTES - PSYCHE_BOOTLOG_TEXT_OFFSET - 1;
++		uint32_t bytes = size < capacity ? size : capacity;
++		uint32_t start = write >= bytes ? write - bytes : size - (bytes - write);
++		for (uint32_t i = 0; i < bytes; i++) {
++			uint32_t at = start + i;
++			if (at >= size) {
++				at -= size;
++			}
++			buffer[PSYCHE_BOOTLOG_TEXT_OFFSET + i] = m->msg_bufc[at];
++		}
++		buffer[PSYCHE_BOOTLOG_TEXT_OFFSET + bytes] = 0;
++		struct psyche_bootlog_header *header = (struct psyche_bootlog_header *)buffer;
++		header->magic = PSYCHE_BOOTLOG_MAGIC;
++		header->version = PSYCHE_BOOTLOG_VERSION;
++		header->seq = seq;
++		header->bytes = bytes;
++		header->flags = 0;
++		header->pad0 = header->pad1 = 0;
++		if (native_ufs_store_write((seq & 1) * PSYCHE_BOOTLOG_SLOT_BLOCKS,
++		    PSYCHE_BOOTLOG_SLOT_BLOCKS, buffer)) {
++			native_ufs_store_sync();
++		}
++		seq++;
++	}
++}
++
++static void
++psyche_bootlog_start(void)
++{
++	unsigned enabled = 0;
++	if (!PE_parse_boot_argn("psyche-bootlog", &enabled, sizeof(enabled)) || !enabled) {
++		return;
++	}
++	uint64_t first = 0;
++	const char *why = "";
++	if (!native_ufs_store_open(PSYCHE_BOOTLOG_REGION_BLOCKS, &first, &why)) {
++		printf("PSYCHE-BOOTLOG open failed: %s\n", why ? why : "unknown");
++		return;
++	}
++	uint8_t *buffer = (uint8_t *)kalloc_data(PSYCHE_BOOTLOG_SLOT_BYTES, Z_WAITOK);
++	if (!buffer) {
++		return;
++	}
++	uint64_t best = 0;
++	bool have = false;
++	for (unsigned slot = 0; slot < 2; slot++) {
++		if (!native_ufs_store_read(slot * PSYCHE_BOOTLOG_SLOT_BLOCKS,
++		    PSYCHE_BOOTLOG_SLOT_BLOCKS, buffer)) {
++			continue;
++		}
++		struct psyche_bootlog_header *header = (struct psyche_bootlog_header *)buffer;
++		if (header->magic == PSYCHE_BOOTLOG_MAGIC && header->version == PSYCHE_BOOTLOG_VERSION &&
++		    header->bytes <= PSYCHE_BOOTLOG_SLOT_BYTES - PSYCHE_BOOTLOG_TEXT_OFFSET &&
++		    (!have || header->seq > best)) {
++			best = header->seq;
++			have = true;
++		}
++	}
++	if (have) {
++		unsigned slot = (unsigned)(best & 1);
++		if (native_ufs_store_read(slot * PSYCHE_BOOTLOG_SLOT_BLOCKS,
++		    PSYCHE_BOOTLOG_SLOT_BLOCKS, buffer)) {
++			struct psyche_bootlog_header *header = (struct psyche_bootlog_header *)buffer;
++			uint32_t bytes = header->bytes;
++			uint32_t start = bytes > 4096 ? bytes - 4096 : 0;
++			while (start < bytes && buffer[PSYCHE_BOOTLOG_TEXT_OFFSET + start] != '\n') {
++				start++;
++			}
++			if (start < bytes) {
++				start++;
++			}
++			buffer[PSYCHE_BOOTLOG_TEXT_OFFSET + bytes] = 0;
++			printf("\nPSYCHE-BOOTLOG previous seq=%llu\n%s\n", best,
++			    &buffer[PSYCHE_BOOTLOG_TEXT_OFFSET + start]);
++			IOSleep(15000);
++		}
++	}
++	thread_t thread = 0;
++	if (kernel_thread_start(psyche_bootlog_thread,
++	    (void *)(uintptr_t)(have ? best + 1 : 1), &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
+ void
+ bsd_init(void)
+ {
+@@ -601,6 +732,10 @@
+ 			psyche_ufs_root_start();
+ 		}
+ 	}
++
++	/* Open the persistent log window only after startRoot has recorded the
++	 * userdata geometry and owns the UFS transport. */
++	psyche_bootlog_start();
+ 
+ #define DEBUG_BSDINIT 0
+ 

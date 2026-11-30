@@ -15,9 +15,13 @@ Three board-local changes to the fetched driver, all idempotent:
 Publishing root windows is unchanged and still needs a signed policy bundle.
 """
 from pathlib import Path
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'drivers/NativeUfs/NativeUfs.cpp'
+SOURCE_REPO = ROOT / 'drivers/NativeUfs'
+SOURCE = SOURCE_REPO / 'NativeUfs.cpp'
+DEVICE = (ROOT / 'kits/psyche').resolve().parent
+FULL_PATCH = DEVICE / 'patches/ufs-psyche-launchd.patch'
 
 LEGACY_SLEEP = '\tIOSleep (5000);  // psyche: defer the early platform-expert match\n'
 PROBE_ANCHOR = '''  if (probe == 2) {
@@ -354,7 +358,27 @@ static uintptr_t mapPhys (uint64_t phys, uint64_t length, OSSharedPtr<IOMemoryMa
 '''
 
 
+def ensure_board_patch():
+    """Apply the full board driver patch before the older idempotent edits."""
+    if not FULL_PATCH.is_file():
+        return
+    repo = SOURCE_REPO.resolve()
+    patch = str(FULL_PATCH)
+    already = subprocess.run(['git', '-C', str(repo), 'apply', '--reverse', '--check', patch],
+                             text=True, capture_output=True)
+    if already.returncode == 0:
+        return
+    forward = subprocess.run(['git', '-C', str(repo), 'apply', '--check', patch],
+                             text=True, capture_output=True)
+    if forward.returncode != 0:
+        raise SystemExit('NativeUfs: board patch does not apply: ' +
+                         (forward.stderr or already.stderr).strip())
+    subprocess.run(['git', '-C', str(repo), 'apply', patch], check=True)
+    print('  NativeUfs: applied ' + FULL_PATCH.name)
+
+
 def main():
+    ensure_board_patch()
     text = SOURCE.read_text()
     changed = False
     text = text.replace(LEGACY_SLEEP, '')

@@ -1,0 +1,13 @@
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1613,6 +1613,9 @@
+ 	proc_transend(p, 1);
+ 	proc_unlock(p);
+ 
++	printf("PSYCHE-EXIT pid=%d name=%s status=0x%x\n",
++	    p->p_pid, p->p_comm, rv);
++
+ 	proc_prepareexit(p, rv, perf_notify);
+ 
+ 	/* Last thread to terminate will call proc_exit() */

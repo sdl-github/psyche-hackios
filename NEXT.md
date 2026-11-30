@@ -2328,3 +2328,109 @@ NATIVE_UFS data window: 134217728-byte RAM copy allocation failed
 - 第三轮 vendor：`UniXNU/out/vendor_boot-5975-newargs-oldadt.img`。
 - 本次结束时设备停在 Data RAM allocation failure；回 fastboot 后恢复：
   `fastboot flash vendor_boot_b build/recovery/597500ba/vendor_boot.img && fastboot reboot`。
+
+### 12.55 稀疏 Data + boot-manifest 越过 mount 66；launchd 到 amfi[47]（2026-11-30）
+
+第一轮用 `packed_data_ramdisk=true` 和新内核重打包后，早期 `DMA allocation` 卡死消失，
+证明上一轮 ADT 重生成时关掉 PackedRAMDisk 占位是回归点之一。旧内核 + 原 ADT 的对照
+也能走到窗口发布。
+
+**稀疏 Data 覆盖层**已实现并上机：
+
+- `NativeUfsBlock` 不再一次性 `IOMalloc(128 MiB)`；只分配 32768 个页指针，APFS 第一次
+  写某页时才分配 4 KiB，未写页直接走 UFS 读取。
+- 读写由 `ramLock` 串行化，完整落到 `patches/ufs-psyche-launchd.patch`；
+  `prepare-native-ufs-probe.py` 现在会先应用完整补丁，再执行旧的幂等 board 修改。
+- 新内核 `6cee45c924f6de5f57f65fe5029f50eabd0b0997d3bc693d928498e7bcc0a2be`，
+  稀疏镜像 `vendor_boot-data-sparse.img` SHA
+  `6fcc21f1fae2cf1fb6f5c79c5f23dd83bb9cf1213d2834d1ed61c73923d14c29`。
+
+**第一次上机**仍出现旧的 `mount[3] exit status 66` / 缺 `/filesystem/fstab`，说明
+Data 写路径已经通过，但 launchd mount phase 仍缺 `/chosen/boot-manifest-hash`。
+board 增加 development-only、48 字节的：
+
+```toml
+[adt.chosen.bytes]
+boot-manifest-hash = "<SHA384('PsycheBringup.BootSet.v1\\0')>"
+```
+
+这不是签名，也不认证任何东西。重新打包后的镜像
+`vendor_boot-data-sparse-manifest.img` SHA
+`d57200272b631f38674313f2f3dcb4c064a3b7d411c9c7737402dc3bbc358de0`。
+
+**第二次上机**：
+
+- 不再出现 `mount[3] exit status 66`、`DT_get_fstab_entries` 或 coredump error 2；
+- UFS progress 从约 28k 涨到 70k 以上；
+- launchd 已运行到 `amfi[47]`，说明 mount phase 已越过，Data hook 没有任何 panic；
+- 截取到的最后输出是 `NATIVE_UFS scsi progress=70656`，此后没有 panic 文本。
+
+`psyche_data_prepare()` 对任何查找、mount、只读或身份错误都会 panic；本次没有 panic，
+且用户态已经继续启动，所以可判定 **Data 直接挂载返回 0**，`/private/var` 为可写 APFS。
+早段 `PSYCHE-DATA` 行没有被拍照保存，下一次启动应在串口/persistent log 或 throttle 后的
+最终屏上补齐显式证据。
+
+**当前停点含义未定**：70k 后无更多屏显，可能是下一个用户态服务依赖（无 SEP 时最可能
+是 AppleKeyStore/keybagd/usermanagerd），也可能系统已经继续启动但没有任何显示驱动，
+所以屏幕停在最后一条内核日志。下一步按代价：
+
+1. 把 `RootCommands.h` 的 `scsi progress` 从每 64 条降到每 4096 条，重启后让最后一屏
+   显示真正的用户态错误，而不是被进度行刷掉。
+2. 接入 `AppleKeyStoreState`（component/archive、`sheng-aks=1`、`offline-key-events=1`）
+   并提供 board 的 `native_aks_device_id`；这一步只做软件 key wrapping，不等于安全存储。
+3. 之后才是显示/GPU 路径；当前 UEFI GOP 只提供固件画面，没有 XNU 显示驱动，不能把
+   “屏幕停在日志”直接当成 boot 失败。
+
+### 12.56 诊断镜像就绪（throttle / exit log / bootlog）；manifest digest 债务修复
+
+本节记录 §12.55 之后完成的准备工作：三个诊断补丁已进 series，镜像已构建但**都还没上机**。
+
+**新增两个内核补丁**（`patches/xnu/series` 末尾，干净树重建会复现）：
+
+| 补丁 | 位置 | 作用 |
+| --- | --- | --- |
+| `psyche-exit-log.patch` | `kern_exit.c`，`proc_prepareexit` 前 | 每个进程退出打一行 `PSYCHE-EXIT pid= name= status=` |
+| `psyche-bootlog.patch` | `bsd_init.c`，`psyche_ufs_root_start()` 之后 | 跨复位保留内核日志 |
+
+`psyche-bootlog` 的机制：用驱动已有的持久窗口 API（`native_ufs_store_open/read/write/sync`，
+需要 `data-persist=2`，窗口在 userdata 尾部、flashed root 之后）开 16 MiB 的 store，
+起一个内核线程每 5 s 把 `msgbuf` 尾部拷进两个 64 KiB 槽（按 seq 交替写，带 `PSYB` 头），
+本次启动开始时先读回 seq 最大的一槽并打印 `PSYCHE-BOOTLOG previous seq=…`，
+所以看门狗复位/手动重启后仍能看到上一次的末尾。写路径受 `hostInWindow()` 二次校验，
+不会写到窗口之外；`IOSleep(15000)` 是给面板留出看上一份日志的时间。
+
+**驱动侧**：`RootCommands.h` 的 `scsi progress` 从每 64 条降到每 **4096** 条
+（在 `patches/ufs-psyche-launchd.patch` 里），最后一屏不会再被进度行刷掉。
+`prepare-native-ufs-probe.py` 现在先幂等应用完整板级驱动补丁（`git apply --reverse --check`
+通过就跳过），再做旧的定点修改；在组装树的 feed 上 reverse-check 通过，说明两者一致。
+
+**已构建、待上机**：
+
+| 实验 | kernel | payload sha256 | vendor_boot |
+| --- | --- | --- | --- |
+| throttle | `3be436ad…` | `8d00a8e3…` | `UniXNU/out/vendor_boot-data-throttle.img`（`d330929b…`） |
+| exit log（+ panic off 变体） | `386b9f23…` | `304d5b06…` / `4451ce59…` | `vendor_boot-data-exitlog{,-panicoff}.img`（`27b02a4d…`） |
+| bootlog | `cbca0338…` | `2ef9a015…` | `vendor_boot-data-bootlog.img`（`0a9c1ed6…`） |
+
+bootlog 版内核同时带 exit log 和 throttle（`strings` 里 `PSYCHE-BOOTLOG` ×2、`PSYCHE-EXIT` ×1、
+`scsi progress` ×1），所以**下一次刷机直接用 bootlog 这一版**，一次启动可以同时得到：
+限流后的最后一屏、`amfi[47]` 之后的进程退出记录，以及复位后回放的上一次日志尾部。
+
+```sh
+fastboot flash vendor_boot_b UniXNU/out/vendor_boot-data-bootlog.img
+fastboot reboot
+```
+
+（`boot_b` 仍是 UEFI 镜像，userdata 不用动；`board.toml` 已带 `data-persist=2` 与
+`native-ufs-data-ram=1`，两者不抢同一个 store 窗口。）
+
+**host 侧债务已还**：`add-data-window.py` 原来用 `row[80:112]` 复制已有窗口的 digest，
+实际只拷到了 32 字节 digest 的最后 8 字节（`80..88`），其余填 0。清单条目布局是
+`name[32] offset[8] size[8] block[4] flags[4] sha256[32] reserved[40]`，digest 在
+**`row[56:88]`**。已改成正确区间，并加了一条“digest 全 0 就报错”的检查。
+
+用源 `userdata-root.img` 的 manifest 核对后，把已生成的 `build/userdata-root-data.img`
+就地修复（只写前 4 KiB）：OS `e5634d04…`、SystemOS `b4908cde…`、Data `1a5ca1c6…`，
+manifest sha256 `7b88a1d3…`，文件大小不变（旧头备份在
+`/tmp/opencode/userdata-root-data.header.orig`）。设备里仍是修复前的 manifest；未校验路径
+不消费该字段，不影响启动，下次重刷 userdata 会带上正确 digest。

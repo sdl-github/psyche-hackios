@@ -79,7 +79,12 @@ def main():
     for index in range(count):
         row = header[24 + ENTRY * index:24 + ENTRY * (index + 1)]
         name, offset, size, block, flags = struct.unpack_from('<32sQQII', row, 0)
-        entries.append((name.rstrip(b'\0').decode(), offset, size, block, flags, bytes(row[80:112])))
+        # {name[32], offset, size, block, flags, sha256[32], reserved[40]}
+        label = name.rstrip(b'\0').decode()
+        digest = bytes(row[56:88])
+        if not any(digest):
+            raise SystemExit(f'window {label!r} has no sha256 in the manifest')
+        entries.append((label, offset, size, block, flags, digest))
 
     offset = (image_bytes + MIB - 1) // MIB * MIB
     total = offset + logical

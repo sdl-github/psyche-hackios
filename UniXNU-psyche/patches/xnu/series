@@ -10,3 +10,4 @@ root-auth-unverified.patch
 psyche-data-mount.patch
 psyche-exit-log.patch
 psyche-bootlog.patch
+psyche-proc-dump.patch

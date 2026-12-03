@@ -1,0 +1,95 @@
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -695,6 +695,56 @@
+ 	}
+ }
+ 
++/* psyche: dump the process table on a timer. A launchd boot that stops with
++ * no further console output leaves no other evidence of which process exists
++ * and in which state; one line per process names it. Opt-in with
++ * psyche-procdump=1. */
++#define PSYCHE_PROCDUMP_MAX 64
++
++static int
++psyche_procdump_callout(proc_t p, void *arg)
++{
++	unsigned *count = (unsigned *)arg;
++
++	if (*count >= PSYCHE_PROCDUMP_MAX) {
++		return PROC_RETURNED;
++	}
++	++*count;
++	printf("PSYCHE-PROC n=%d p=%d s=%d %.16s\n", p->p_pid, p->p_ppid,
++	    (int)p->p_stat, p->p_comm);
++	return PROC_RETURNED;
++}
++
++static void
++psyche_procdump_thread(void *arg, wait_result_t wait_result)
++{
++	unsigned pass = 0;
++
++	(void)arg;
++	(void)wait_result;
++	for (;;) {
++		IOSleep(20000);
++		++pass;
++		unsigned count = 0;
++		printf("PSYCHE-PROC pass=%u\n", pass);
++		proc_iterate(PROC_ALLPROCLIST, psyche_procdump_callout, &count, NULL, NULL);
++	}
++}
++
++static void
++psyche_procdump_start(void)
++{
++	unsigned enabled = 0;
++	thread_t thread = 0;
++
++	if (!PE_parse_boot_argn("psyche-procdump", &enabled, sizeof(enabled)) || !enabled) {
++		return;
++	}
++	if (kernel_thread_start(psyche_procdump_thread, NULL, &thread) == KERN_SUCCESS) {
++		thread_deallocate(thread);
++	}
++}
++
+ void
+ bsd_init(void)
+ {
+@@ -736,6 +786,7 @@
+ 	/* Open the persistent log window only after startRoot has recorded the
+ 	 * userdata geometry and owns the UFS transport. */
+ 	psyche_bootlog_start();
++	psyche_procdump_start();
+ 
+ #define DEBUG_BSDINIT 0
+ 
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -943,6 +943,23 @@
+ 	    (unsigned)imgp->ip_ndp->ni_cnd.cn_namelen);
+ 	p->p_comm[imgp->ip_ndp->ni_cnd.cn_namelen] = '\0';
+ 
++	/* psyche: name the last binary launchd asked for, so a blocked spawn is
++	 * visible on the panel; opt-in with psyche-execlog=1. */
++	{
++		static int psyche_execlog = -1;
++
++		if (psyche_execlog < 0) {
++			unsigned enabled = 0;
++
++			psyche_execlog = PE_parse_boot_argn("psyche-execlog", &enabled,
++			    sizeof(enabled)) && enabled;
++		}
++		if (psyche_execlog) {
++			printf("PSYCHE-EXEC pid=%d ppid=%d %s\n", p->p_pid, p->p_ppid,
++			    imgp->ip_ndp->ni_cnd.cn_pnbuf ? imgp->ip_ndp->ni_cnd.cn_pnbuf : "?");
++		}
++	}
++
+ #if DEVELOPMENT || DEBUG
+ 	/*
+ 	 * This happens during image activation, so the crash behavior flags from

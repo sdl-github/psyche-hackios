@@ -18,7 +18,8 @@
 | 3. Payload | ✅ | payload 走 **vendor_boot** ramdisk 交付（见 §11） |
 | 4. DarwinBoot | ✅ | 校验 kernel/ADT 后退出 boot services（绿条） |
 | 5. 内核 | ✅ | MMU、平台专家、IOKit、Apple 平台 kext、**BSD 初始化**都过了 |
-| 6. 根卷 | 🟡 | 内核停在 `waiting on IOMedia`；UFS 块读、GPT、userdata 镜像（SHNGROOT + OS/SystemOS）都已验证（§12.35–12.37），只差 IOMedia 发布 |
+| 6. 根卷 | ✅ | APFS 挂载、SystemOS union、`exec /sbin/launchd` 全部跑通；userdata 三窗口（OS/SystemOS/Data）+ 稀疏 Data 覆盖层（§12.54–12.55） |
+| 7. 用户态 | 🟡 | 大批守护进程 exec（`keybagd`/`amfid`/`runningboardd`/`accountsd`/`routined`…），停在 `umd` 反复重建 persona 的循环（§12.57） |
 
 内核这一段的日志现在直接在**面板上**（`console_write` 钩子，§12.11），panic 时还会把
 msgbuf 尾部画出来（§12.12），不再需要靠猜。最近一次成功启动的末尾是：
@@ -2434,3 +2435,107 @@ fastboot reboot
 manifest sha256 `7b88a1d3…`，文件大小不变（旧头备份在
 `/tmp/opencode/userdata-root-data.header.orig`）。设备里仍是修复前的 manifest；未校验路径
 不消费该字段，不影响启动，下次重刷 userdata 会带上正确 digest。
+
+### 12.57 用户态全面启动：从 `amfi[47]` 到 `UMD_INIT` persona 循环（2026-12-03）
+
+本次用 `vendor_boot-procdump.img`（§12.56 末尾构建，未上机过的那版）上机。它同时带
+`scsi progress` 限流（每 4096 条）、`PSYCHE-EXIT`、`PSYCHE-BOOTLOG`、`PSYCHE-EXEC`（execlog）
+和 `PSYCHE-PROC`，所以一屏能看到完整启动序列。
+
+**刷入内容**
+
+| 分区 | 镜像 |
+| --- | --- |
+| `boot_b` | `UniXNU/out/psyche/ipados-17.7.11-21H461/psyche/boot/boot.img`（UEFI，`fc63f594…`） |
+| `vendor_boot_b` | `UniXNU/out/vendor_boot-procdump.img` |
+| `userdata` | `build/userdata-root-data.img`，9,516,875,776 B，三窗口，digest 已修正（§12.56） |
+
+`board.toml` 的 kernel args 含 `psyche-bootlog=1 psyche-execlog=1 psyche-procdump=1`；镜像里
+`PSYCHE-PROC` ×2、`PSYCHE-EXIT` ×1、`PSYCHE-BOOTLOG` ×2、`scsi progress` ×1 已用 `strings` 核对。
+
+**结果：越过了之前所有的停点**
+
+- UFS 进度一路涨到 `NATIVE_UFS scsi progress=102400` 且仍在继续（对照：§12.55 是 70656，
+  上一次 sparse-manifest 起步停在 63868）——**内核与存储全程存活，没有 panic**；
+- 用户态大批守护进程成功 `exec`：`watchdogd`、`UserEventAgent`、`containermanagerd`、
+  `AppleCredentialManagerDaemon`、`rapportd`、`thermalmonitord`、`notifyd`、`driverkitd`、
+  `sleepd`、`configd`、`remoted`、`keybagd`、`amfid`、`DumpPanic`、`mobiletimerd`、`timed`、
+  `ptpd`、`intersprox`、`fairplayd`、`eventd`、`logd`、`distnoted`、`axassetsd`、`powerd`、
+  `containermanagerd_system`、`ReportCrash`、`MobileGestaltHelper`、`runningboardd`、
+  `accountsd`、`routined`、`umd`；
+- `amfi` 对 DYLD shared region 的 unnest 提示（`amfi[46] triggered unnest …`）属于正常日志。
+
+**两个已定位的失败点**
+
+| 进程 | 退出状态 | 含义 |
+| --- | --- | --- |
+| `IOMFB_FDR_Loader` | `status=0x100` | 没有 IOMFB（显示/GPU）驱动，符合当前进度 |
+| `watchdogd` | `status=0x5` | 退出后由 launchd 重新拉起（pid 51 → 94），暂未见连带影响 |
+
+**现象：`umd` 的 persona 重建循环**
+
+`UMD_INIT` 反复打印同一段：
+
+```text
+UMD_INIT: PersonaID:99 is already loaded to kernel, skipping..
+UMD_INIT: PersonaID:199 is already loaded to kernel, skipping..
+UMD_INIT: userToBoot is 501
+UMD_INIT: Skipping the registration of the exclaves writable storage
+UMD_INIT: No personas for user B64B52ED-436C-432F-8762-6DDB8A612D61B found, creating new set of default personas
+UMD_INIT: Creating new persona with ID:1000 ... Created Personal Persona Successfully
+UMD_INIT: Creating System Persona
+UMD_INIT: Allocating kernel persona for System/Default PersonaID:100
+... 回到开头
+```
+
+关键点在 `No personas for user <UUID> found`：每一轮都认为用户没有 persona，于是重建。
+两个候选根因，按怀疑程度排序：
+
+1. **稀疏 Data 覆盖层的 read-after-write 不成立**（§12.55 引入的 write-only 4 KiB 页）。
+   persona/用户库写在 `/private/var`，如果读路径没有先查覆盖层（或某些对齐/长度组合绕过它），
+   读回来是 UFS 上的旧内容 → 每轮都"找不到"。§12.55 的"Data 可写"是从"没有 panic"推断的，
+   从来没有一次显式的写后读校验。
+2. **缺少 `opendirectoryd`**：本次 `PSYCHE-EXEC` 列表里没有它。umd 持久化用户记录依赖 OD
+   （dslocal），缺了它用户名/UUID 每轮都是新的，现象同样是"每轮重建"。
+
+**下一步（按代价排序）**
+
+1. 判据：看每批 `UMD_INIT` 之前是否紧跟 `PSYCHE-EXEC … /usr/libexec/umd`，以及是否存在
+   `PSYCHE-EXIT pid=… name=umd…`；再用 `PSYCHE-PROC` 看 umd 的 pid 是否在变。
+   - pid 在变 → launchd respawn 循环（umd 退出）
+   - pid 不变 → umd 自己在内部重试
+2. 给 Data 加写后读自检：在 `psyche_data_prepare()` 之后往 Data 窗口写 4 KiB 魔数、`sync`、
+   读回比对，打印 `PSYCHE-DATA raw ok|mismatch off=…`。这一条能直接判定候选根因 1，也是后面
+   所有用户态工作的前提。
+3. 重启一次观察 `No personas for user <UUID>` 里的 UUID 是否变化：变了说明用户库没有落盘
+   （持久化问题）；不变却仍"找不到"则指向读路径/覆盖层。
+
+### 12.57.1 备用刷写路径：recovery 注入 adb key + 设备侧 `dd`
+
+这次重新刷 9.5 GB 的 `userdata` 时，原来的 fastboot 路径全部走不通，记录下来避免重复踩：
+
+- **bootloader 的 `fastboot flash userdata`**：一上来就 `Fetching super (offset=0, size=100000)`
+  → `remote: 'unknown command'`。这台 ABL 不实现 `fetch`，fastboot 37 拿不到 super 元数据就放弃。
+- **fastbootd 拒绝 sparse**：`fastboot flash` 一个纯 `CRAW` 块的 sparse 镜像（16 MiB，`metadata`
+  分区，`total_blks` 与分区一致）仍然 `FAILED (remote: 'Invalid argument')`；对照同一分区写 16 MiB
+  裸镜像成功。因此 `-S` 分块（fastboot 会自己转 sparse）也一起失效，无法用"分块 + 偏移"刷大分区。
+- **主机侧 mmap**：`fastboot` 映射整个 9.5 GB 文件，在这台 23 GB / zram 已满的机器上两次把
+  opencode 守护进程 OOM 掉（`systemd-run --scope -p MemoryHigh=2G` 也不行：进程卡在
+  `__mem_cgroup_handle_over_high`，2 GiB 后再无进展）。
+
+可行路径（实测 39 MB/s、235 s、全量 sha256 一致）：
+
+1. 取 PixelOS recovery 的 `vendor_boot.img`，解出 ramdisk（gzip cpio），把
+   `~/.android/adbkey.pub` 写成 **常规文件** `/adb_keys`（原来是 symlink 到
+   `/product/etc/security/adb_keys`，recovery 里那个路径不可用），并把 `prop.default` 的
+   `ro.adb.secure=1` 改成 `0`；
+2. **重打包必须 `cpio --owner 0:0 --reproducible`**。不指定属主时文件变成 `1000:1000`，
+   Android init 起不来，表现是 recovery 无限重启（踩过一次）；
+3. 重写 vendor_boot v3 头（`vendor_ramdisk_size`），page 对齐后接上原 dtb；无需 AVB（设备已解锁）；
+4. 刷 `boot_b` = PixelOS `boot.img`、`vendor_boot_b` = 上面的镜像，`fastboot reboot recovery`；
+5. `adb shell 'dd of=/dev/block/by-name/userdata bs=1M' < build/userdata-root-data.img`，
+   主机只做流转发；写完 `sync`，再 `adb exec-out 'dd if=… bs=1M count=9076' | sha256sum`
+   与主机侧 `dd iflag=direct | sha256sum` 比对（本次 `a4adad1a…` 一致）。
+
+注意：`fastboot reboot fastboot` 在本机第一次经常回落到 bootloader（`is-userspace: no`），
+再执行一次即可进入 fastbootd。
